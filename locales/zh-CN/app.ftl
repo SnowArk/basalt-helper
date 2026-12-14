@@ -1,0 +1,69 @@
+app-title = Basalt 轻量管理工具
+app-brand = Basalt 助手
+nav-label = 导航
+nav-overview = 概览
+nav-engines = 引擎管理
+nav-models = 模型管理
+nav-config = Basalt 配置
+nav-chat = 对话测试
+nav-monitor = 监测
+nav-settings = 设置
+
+phase-stopped = 未运行
+phase-starting = 启动中
+phase-unloaded = 运行中（模型已卸载）
+phase-loading = 运行中（加载模型中）
+phase-loaded = 运行中（模型已加载）
+phase-unloading = 运行中（卸载模型中）
+phase-stopping = 停止中
+
+tray-open = 打开主界面
+tray-start = 启动 Basalt
+tray-stop = 停止 Basalt
+tray-unload = 卸载模型
+tray-load = 加载模型
+tray-web = 打开 Web 控制台
+tray-quit = 退出管理工具
+
+btn-start = 启动 Basalt
+btn-stop = 停止
+btn-restart = 重启
+btn-unload = 卸载模型
+btn-load = 加载模型
+btn-unload-quick = 一键卸载模型
+btn-load-quick = 一键加载模型
+btn-web-console = Web 控制台
+btn-save = 保存设置
+btn-refresh = 刷新
+btn-clear = 清空
+btn-copy = 复制
+btn-open = 打开
+
+mode-local = 本地模式
+mode-direct = 远程（API模式）
+mode-remote-helper = 远程（软件模式）
+badge-remote-server = 远程服务端
+badge-remote-helper = 远程（软件模式）
+remote-connecting = 连接中...
+remote-connected = 已连接
+remote-disconnected = 未连接
+badge-external = 外部运行
+
+section-engine-model = 引擎与模型
+section-vram-ram = 显存与内存
+section-api-control = 模型接口与控制
+section-planner = 占用预估
+section-console-log = 控制台日志
+section-engine-metrics = 引擎侧指标
+section-expert-map = MoE 专家分布图
+
+settings-mode-title = 管理目标（本机 / 远程）
+settings-web-title = 远程管理服务（供其它设备控制本机）
+settings-paths-title = 引擎与配置文件路径
+settings-api-title = API 连接
+settings-behavior-title = 行为、外观与语言
+settings-language = 界面语言
+settings-theme = 外观主题
+theme-system = 跟随系统
+theme-light = 浅色
+theme-dark = 深色

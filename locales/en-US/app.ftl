@@ -1,0 +1,69 @@
+app-title = Basalt Helper
+app-brand = Basalt Helper
+nav-label = Navigation
+nav-overview = Overview
+nav-engines = Engines
+nav-models = Models
+nav-config = Basalt Config
+nav-chat = Chat Test
+nav-monitor = Monitor
+nav-settings = Settings
+
+phase-stopped = Stopped
+phase-starting = Starting
+phase-unloaded = Running (Unloaded)
+phase-loading = Running (Loading)
+phase-loaded = Running (Loaded)
+phase-unloading = Running (Unloading)
+phase-stopping = Stopping
+
+tray-open = Open Window
+tray-start = Start Basalt
+tray-stop = Stop Basalt
+tray-unload = Unload Model
+tray-load = Load Model
+tray-web = Open Web Console
+tray-quit = Quit Helper
+
+btn-start = Start Basalt
+btn-stop = Stop
+btn-restart = Restart
+btn-unload = Unload Model
+btn-load = Load Model
+btn-unload-quick = Unload Model
+btn-load-quick = Load Model
+btn-web-console = Web Console
+btn-save = Save Settings
+btn-refresh = Refresh
+btn-clear = Clear
+btn-copy = Copy
+btn-open = Open
+
+mode-local = Local Mode
+mode-direct = Remote (API)
+mode-remote-helper = Remote (App)
+badge-remote-server = Remote Server
+badge-remote-helper = Remote (App)
+remote-connecting = Connecting...
+remote-connected = Connected
+remote-disconnected = Disconnected
+badge-external = External
+
+section-engine-model = Engine & Model
+section-vram-ram = VRAM & Memory
+section-api-control = API & Controls
+section-planner = Memory Estimate
+section-console-log = Console Logs
+section-engine-metrics = Engine Metrics
+section-expert-map = MoE Expert Map
+
+settings-mode-title = Connection Mode & Remote Control
+settings-web-title = LAN / Tailscale Web & Remote Server
+settings-paths-title = Engine & Config Paths
+settings-api-title = API Connection
+settings-behavior-title = Behavior, Theme & Language
+settings-language = Language
+settings-theme = Theme
+theme-system = System
+theme-light = Light
+theme-dark = Dark

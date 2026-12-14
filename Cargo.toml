@@ -1,0 +1,42 @@
+[package]
+name = "basalt-helper"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Lightweight native Windows manager for the Basalt inference engine built with Rust and CPUI."
+
+[dependencies]
+cpui = { version = "=0.3.0", features = ["i18n"] }
+cpui-desktop = "=0.3.0"
+cpui-notify = "=0.3.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2.12", default-features = false, features = ["json", "native-tls"] }
+native-tls = "0.2"
+sysinfo = { version = "0.33", default-features = false, features = ["system", "disk", "network"] }
+nvml-wrapper = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+sha2 = "0.10"
+tiny_http = "0.12"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+hmac = "0.12"
+rand = "0.8"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

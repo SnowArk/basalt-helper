@@ -1,0 +1,13 @@
+/target
+config.json
+basalt_helper.state.json
+logs/
+*.log
+*.bak
+*.tmp
+*.exe
+*.pdb
+.env
+.env.*
+.DS_Store
+Thumbs.db

@@ -1,0 +1,69 @@
+app-title = Basalt 管理ツール
+app-brand = Basalt ヘルパー
+nav-label = ナビゲーション
+nav-overview = 概要
+nav-engines = エンジン管理
+nav-models = モデル管理
+nav-config = Basalt 設定
+nav-chat = チャットテスト
+nav-monitor = モニター
+nav-settings = 設定
+
+phase-stopped = 停止中
+phase-starting = 起動中
+phase-unloaded = 稼働中（アンロード済）
+phase-loading = 稼働中（ロード中）
+phase-loaded = 稼働中（ロード済）
+phase-unloading = 稼働中（アンロード中）
+phase-stopping = 停止処理中
+
+tray-open = メイン画面を開く
+tray-start = Basalt を起動
+tray-stop = Basalt を停止
+tray-unload = モデルをアンロード
+tray-load = モデルをロード
+tray-web = Web コンソールを開く
+tray-quit = ツールを終了
+
+btn-start = Basalt を起動
+btn-stop = 停止
+btn-restart = 再起動
+btn-unload = モデルをアンロード
+btn-load = モデルをロード
+btn-unload-quick = ワンクリック解放
+btn-load-quick = ワンクリック読込
+btn-web-console = Web コンソール
+btn-save = 設定を保存
+btn-refresh = 更新
+btn-clear = クリア
+btn-copy = コピー
+btn-open = 開く
+
+mode-local = ローカルモード
+mode-direct = リモート（API）
+mode-remote-helper = リモート（アプリ）
+badge-remote-server = リモートサーバー
+badge-remote-helper = リモート（アプリ）
+remote-connecting = 接続中...
+remote-connected = 接続済み
+remote-disconnected = 未接続
+badge-external = 外部プロセス
+
+section-engine-model = エンジンとモデル
+section-vram-ram = VRAM とメモリ
+section-api-control = API と操作
+section-planner = リソース見積り
+section-console-log = コンソールログ
+section-engine-metrics = エンジン指標
+section-expert-map = MoE エキスパートマップ
+
+settings-mode-title = 接続モードとリモート管理
+settings-web-title = LAN / Tailscale Web・リモートサーバー
+settings-paths-title = エンジンと設定ファイルのパス
+settings-api-title = API 接続
+settings-behavior-title = 動作・外観・言語
+settings-language = 表示言語
+settings-theme = テーマ
+theme-system = システムに従う
+theme-light = ライト
+theme-dark = ダーク
