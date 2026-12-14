@@ -128,7 +128,8 @@ pub fn show(
             });
 
             let show_cfg_error = snap.basalt_config.error.is_some()
-                && !(is_direct_remote && snap.basalt_config.path.is_none());
+                && !(is_direct_remote && snap.basalt_config.path.is_none())
+                && !(is_remote_helper && snap.remote_conn != RemoteConnState::Connected);
             if show_cfg_error && let Some(cfg_err) = &snap.basalt_config.error {
                 ui.column().w_fill().gap(10).children(|ui| {
                     ui.alert(cfg_err).title("原生配置异常").danger();
