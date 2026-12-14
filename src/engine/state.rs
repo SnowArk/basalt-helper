@@ -451,17 +451,23 @@ fn refresh_basalt_config_if_needed(
     };
     let api_base = cfg.effective_api_base(&basalt_cfg);
     let api_key = cfg.effective_api_key(&basalt_cfg);
-    if needs
+    let key_changed = snapshot
+        .read()
+        .map(|s| s.api_key != api_key)
+        .unwrap_or(false);
+    if (needs || key_changed)
         && let Ok(mut guard) = snapshot.write()
     {
-        guard.basalt_config = basalt_cfg.clone();
-        match &api_base {
-            Ok(url) => {
-                guard.api_base = url.clone();
-                guard.api_base_error = None;
-            }
-            Err(err) => {
-                guard.api_base_error = Some(err.clone());
+        if needs {
+            guard.basalt_config = basalt_cfg.clone();
+            match &api_base {
+                Ok(url) => {
+                    guard.api_base = url.clone();
+                    guard.api_base_error = None;
+                }
+                Err(err) => {
+                    guard.api_base_error = Some(err.clone());
+                }
             }
         }
         guard.api_key = api_key.clone();
@@ -736,12 +742,22 @@ fn handle_start(
         );
     }
     let extra_bins = crate::engine::runtime::collect_bin_dirs(&runtime_report);
+    let has_inline_key = basalt_cfg
+        .summary
+        .as_ref()
+        .is_some_and(|s| !s.server_api_key.trim().is_empty());
+    let api_key_file = if has_inline_key {
+        None
+    } else {
+        cfg.resolved_api_key_file(&basalt_cfg)
+    };
 
     let spawned = match spawn_basalt(
         &exe,
         &cfg_path,
         &work_dir,
         &cfg.python_path,
+        api_key_file.as_deref(),
         &extra_bins,
         logs.clone(),
     ) {

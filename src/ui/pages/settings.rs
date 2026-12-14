@@ -546,7 +546,7 @@ pub fn show(
                     });
 
                     ui.field("API Key（可选，仅存本地）")
-                        .description("若 Basalt 启用了 API Key 鉴权且未写在原生配置中，可在此填写。")
+                        .description("若 Basalt 启用了鉴权且未写在原生配置或同级 api_key.txt 中，可在此填写。")
                         .children(|ui| {
                             if ui
                                 .text_input(&mut draft.api_key)

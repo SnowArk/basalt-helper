@@ -513,6 +513,7 @@ impl RemoteSnapshotDto {
                 server_host: "127.0.0.1".to_owned(),
                 server_port: 8080,
                 server_api_key: self.api_key.clone(),
+                server_api_key_file: String::new(),
                 idle_unload: self.idle_unload,
                 vram_reserve_mib: None,
                 ram_reserve_mib: None,

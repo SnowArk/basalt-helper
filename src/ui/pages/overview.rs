@@ -158,6 +158,7 @@ pub fn show(
                     ui.spacer();
                     ui.container(
                         Style::row()
+                            .flex_wrap()
                             .items_center()
                             .gap(8)
                             .px(10)
@@ -183,8 +184,8 @@ pub fn show(
                             ui.copy_text(&snap.api_base);
                             ui.toast("已复制 API 地址");
                         }
+                        ui.container(Style::default().w(1).h(12).bg(pal.border));
                         if !snap.api_key.is_empty() {
-                            ui.container(Style::default().w(1).h(12).bg(pal.border));
                             let shown_key = if state.show_api_key {
                                 snap.api_key.as_str()
                             } else {
@@ -202,6 +203,25 @@ pub fn show(
                             {
                                 state.show_api_key = !state.show_api_key;
                             }
+                            if ui
+                                .button(tr("btn-copy"))
+                                .small()
+                                .ghost()
+                                .icon(IconName::Copy)
+                                .clicked()
+                            {
+                                ui.copy_text(&snap.api_key);
+                                ui.toast("已复制 API Key");
+                            }
+                        } else if snap.health.as_ref().is_some_and(|h| h.api_key_required) {
+                            ui.text("Key: 服务端已启用鉴权（未填写）")
+                                .text_sm()
+                                .text_color(pal.warning);
+                            if ui.button("去设置").small().ghost().clicked() {
+                                action = OverviewAction::OpenSettingsPage;
+                            }
+                        } else {
+                            ui.text("Key: 未配置").text_sm().muted();
                         }
                     });
                 });

@@ -60,6 +60,7 @@ pub fn spawn_basalt(
     config_path: &Path,
     work_dir: &Path,
     python_path: &str,
+    api_key_file: Option<&Path>,
     extra_bin_dirs: &[PathBuf],
     logs: Arc<LogStore>,
 ) -> Result<SpawnedBasalt, String> {
@@ -76,6 +77,9 @@ pub fn spawn_basalt(
     if let Some(py) = &effective_python {
         cmd.arg("--python").arg(py);
     }
+    if let Some(key_file) = api_key_file {
+        cmd.arg("--api-key-file").arg(key_file);
+    }
     let child_path = build_engine_path_env(exe_path, work_dir, extra_bin_dirs);
     if !child_path.is_empty() {
         cmd.env("PATH", &child_path);
@@ -91,19 +95,17 @@ pub fn spawn_basalt(
         cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
 
-    let args_preview = match &effective_python {
-        None => format!(
-            "\"{}\" serve --config \"{}\"",
-            exe_path.display(),
-            config_path.display()
-        ),
-        Some(py) => format!(
-            "\"{}\" serve --config \"{}\" --python \"{}\"",
-            exe_path.display(),
-            config_path.display(),
-            py.display()
-        ),
-    };
+    let mut args_preview = format!(
+        "\"{}\" serve --config \"{}\"",
+        exe_path.display(),
+        config_path.display()
+    );
+    if let Some(py) = &effective_python {
+        args_preview.push_str(&format!(" --python \"{}\"", py.display()));
+    }
+    if let Some(key_file) = api_key_file {
+        args_preview.push_str(&format!(" --api-key-file \"{}\"", key_file.display()));
+    }
     logs.push(LogLevel::Info, format!("启动命令：{args_preview}"));
     logs.push(LogLevel::Info, format!("工作目录：{}", work_dir.display()));
 

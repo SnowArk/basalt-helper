@@ -313,6 +313,7 @@ mod tests {
             server_host: "127.0.0.1".to_owned(),
             server_port: 8080,
             server_api_key: String::new(),
+            server_api_key_file: String::new(),
             idle_unload: Some(600),
             vram_reserve_mib: Some(700),
             ram_reserve_mib: Some(2048),

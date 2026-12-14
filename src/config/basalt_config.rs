@@ -66,6 +66,7 @@ pub struct BasaltConfigSummary {
     pub server_host: String,
     pub server_port: u16,
     pub server_api_key: String,
+    pub server_api_key_file: String,
     pub idle_unload: Option<u64>,
     pub vram_reserve_mib: Option<u64>,
     pub ram_reserve_mib: Option<u64>,
@@ -213,6 +214,11 @@ pub fn parse_basalt_config(raw: &str) -> Result<BasaltConfigSummary, JsonErrorIn
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
+    let server_api_key_file = server
+        .and_then(|s| s.get("api-key-file").or_else(|| s.get("api_key_file")))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
 
     let idle_unload = engine
         .and_then(|e| e.get("idle-unload").or_else(|| e.get("idle_unload")))
@@ -291,6 +297,7 @@ pub fn parse_basalt_config(raw: &str) -> Result<BasaltConfigSummary, JsonErrorIn
         server_host,
         server_port,
         server_api_key,
+        server_api_key_file,
         idle_unload,
         vram_reserve_mib,
         ram_reserve_mib,

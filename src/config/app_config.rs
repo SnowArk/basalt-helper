@@ -232,17 +232,65 @@ impl AppConfig {
         Err("未配置原生 basalt_config.json，也未填写 API 地址覆盖值".to_owned())
     }
 
+    pub fn resolved_api_key_file(&self, basalt_cfg: &BasaltConfigSnapshot) -> Option<PathBuf> {
+        let cfg_path = self.resolved_config_path();
+        if let Some(summary) = &basalt_cfg.summary {
+            let rel = summary.server_api_key_file.trim();
+            if !rel.is_empty() {
+                let p = PathBuf::from(rel);
+                let abs = if p.is_absolute() {
+                    p
+                } else if let Some(dir) = cfg_path.as_deref().and_then(Path::parent) {
+                    dir.join(p)
+                } else {
+                    Self::app_dir().join(p)
+                };
+                if abs.is_file() {
+                    return Some(abs);
+                }
+            }
+        }
+
+        let mut candidates = Vec::new();
+        if let Some(dir) = cfg_path.as_deref().and_then(Path::parent) {
+            candidates.push(dir.join("api_key.txt"));
+            candidates.push(dir.join("api-key.txt"));
+        }
+        let work_dir = self.resolved_work_dir();
+        candidates.push(work_dir.join("api_key.txt"));
+        candidates.push(work_dir.join("api-key.txt"));
+        let app_dir = Self::app_dir();
+        candidates.push(app_dir.join("api_key.txt"));
+        candidates.into_iter().find(|p| p.is_file())
+    }
+
     pub fn effective_api_key(&self, basalt_cfg: &BasaltConfigSnapshot) -> String {
         let k = self.api_key.trim();
         if !k.is_empty() {
             return k.to_owned();
         }
-        basalt_cfg
-            .summary
-            .as_ref()
-            .map(|s| s.server_api_key.clone())
+        if let Some(summary) = &basalt_cfg.summary {
+            let inline = summary.server_api_key.trim();
+            if !inline.is_empty() {
+                return inline.to_owned();
+            }
+        }
+        self.resolved_api_key_file(basalt_cfg)
+            .as_deref()
+            .and_then(read_api_key_file)
             .unwrap_or_default()
     }
+}
+
+pub fn read_api_key_file(path: &Path) -> Option<String> {
+    let raw = fs::read_to_string(path).ok()?;
+    for line in raw.trim_start_matches('\u{feff}').lines() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with('#') {
+            return Some(trimmed.to_owned());
+        }
+    }
+    None
 }
 
 fn detect_basalt_exe(base_dir: &Path) -> Option<PathBuf> {
@@ -315,6 +363,24 @@ mod tests {
         assert!(cfg.basalt_exe.ends_with("basalt.exe"));
         assert!(cfg.config_path.ends_with("basalt_config.json"));
         assert!(!cfg.work_dir.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolves_api_key_from_sibling_key_file() {
+        let root = make_temp_dir("apikey");
+        let cfg_file = root.join("basalt_config.json");
+        let key_file = root.join("api_key.txt");
+        fs::write(&cfg_file, r#"{"version":2,"server":{"host":"0.0.0.0","port":8080}}"#).unwrap();
+        fs::write(&key_file, "\u{feff}# comment\nsk-test-123456\n").unwrap();
+
+        let snap = BasaltConfigSnapshot::load(Some(cfg_file.clone()));
+        let mut cfg = AppConfig::default();
+        cfg.config_path = cfg_file.display().to_string();
+
+        assert_eq!(cfg.resolved_api_key_file(&snap).as_deref(), Some(key_file.as_path()));
+        assert_eq!(cfg.effective_api_key(&snap), "sk-test-123456");
 
         let _ = fs::remove_dir_all(&root);
     }
