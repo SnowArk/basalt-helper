@@ -499,30 +499,21 @@ impl EngineService {
         out
     }
 
-    /// 退出本地管理工具前停止由本工具托管的 Basalt 进程树，避免退出后残留后台显存占用。
-    pub fn stop_managed_on_exit(&self) {
+    /// 判断本机当前是否有存活的托管 Basalt 进程（仅本地模式返回 true，远程模式绝不触发远端停机）。
+    pub fn has_alive_managed_process(&self) -> bool {
         let mode = self
             .app_cfg
             .read()
             .map(|c| c.connection_mode)
             .unwrap_or(ConnectionMode::Local);
         if mode != ConnectionMode::Local {
-            return;
+            return false;
         }
-        let pid = self
-            .snapshot
+        self.snapshot
             .read()
             .ok()
             .and_then(|s| s.managed_pid)
-            .filter(|&p| is_process_alive(p));
-        let Some(pid) = pid else {
-            return;
-        };
-        if let Err(err) = stop_basalt_pid(pid, &self.logs) {
-            self.logs
-                .push(LogLevel::Warn, format!("退出时停止 Basalt 失败：{err}"));
-        }
-        PersistedRuntimeState::default().save();
+            .is_some_and(is_process_alive)
     }
 }
 

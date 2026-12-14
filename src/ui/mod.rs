@@ -76,6 +76,8 @@ pub struct BasaltApp {
     last_rendered_page: Option<Page>,
     last_remote_conn: RemoteConnState,
     last_remote_sync_revs: Option<RemoteSyncRevs>,
+    exiting_after_stop: bool,
+    exit_ready_at: Option<std::time::Instant>,
 }
 
 impl BasaltApp {
@@ -134,7 +136,23 @@ impl BasaltApp {
             last_rendered_page: None,
             last_remote_conn: initial_snap.remote_conn,
             last_remote_sync_revs: None,
+            exiting_after_stop: false,
+            exit_ready_at: None,
         }
+    }
+
+    fn begin_stop_then_exit(&mut self, app: Option<&mut AppControl<'_>>) {
+        self.exiting_after_stop = true;
+        self.exit_ready_at = None;
+        self.current_page = Page::Overview;
+        self.show_log_panel = true;
+        if let Some(app) = app {
+            self.open_or_focus_main(app);
+        }
+        self.service
+            .logs()
+            .push(LogLevel::Info, "准备退出管理工具，正在先停止托管的 Basalt 进程树...");
+        self.service.send(EngineCommand::Stop);
     }
 
     /// 同步共享配置变更、远端版本修订号与切页自动刷新状态。
@@ -368,12 +386,17 @@ impl App for BasaltApp {
                         }
                     }
                     "quit" => {
-                        if let Some(n) = &self.notifications {
-                            n.clear();
+                        if self.exiting_after_stop {
+                            self.open_or_focus_main(app);
+                        } else if self.service.has_alive_managed_process() {
+                            self.begin_stop_then_exit(Some(app));
+                        } else {
+                            if let Some(n) = &self.notifications {
+                                n.clear();
+                            }
+                            app.quit();
+                            return;
                         }
-                        self.service.stop_managed_on_exit();
-                        app.quit();
-                        return;
                     }
                     _ => {}
                 },
@@ -397,8 +420,33 @@ impl App for BasaltApp {
             let _ = self.service.drain_notifications();
         }
 
-        // 7. 同步托盘图标、提示文字与右键菜单
+        // 7. 同步托盘图标、提示文字与右键菜单，并在异步停机完成后自动退出
         let snap = self.service.snapshot();
+        if self.exiting_after_stop {
+            if snap.phase == EnginePhase::Stopped && snap.managed_pid.is_none() {
+                if let Some(until) = self.exit_ready_at {
+                    if std::time::Instant::now() >= until {
+                        if let Some(n) = &self.notifications {
+                            n.clear();
+                        }
+                        app.quit();
+                        return;
+                    }
+                } else {
+                    let wake_after = waker.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(320));
+                        wake_after.wake();
+                    });
+                    self.exit_ready_at =
+                        Some(std::time::Instant::now() + std::time::Duration::from_millis(300));
+                }
+            } else if snap.phase != EnginePhase::Stopping && snap.last_error.is_some() {
+                // 若停机失败，保留主窗口展示具体错误，取消自动退出。
+                self.exiting_after_stop = false;
+                self.exit_ready_at = None;
+            }
+        }
         let model_name = snap
             .status
             .as_ref()
@@ -430,7 +478,13 @@ impl App for BasaltApp {
 
     fn close_requested(&mut self, _window: Window) -> bool {
         if !self.app_config.minimize_to_tray_on_close {
-            self.service.stop_managed_on_exit();
+            if self.exiting_after_stop {
+                return false;
+            }
+            if self.service.has_alive_managed_process() {
+                self.begin_stop_then_exit(None);
+                return false;
+            }
             std::process::exit(0);
         }
         true
