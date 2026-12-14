@@ -24,6 +24,15 @@ use ui::theme::{basalt_dark_theme, basalt_light_theme};
 use ui::tray::app_window_icon;
 
 fn main() -> Result<(), cpui::Error> {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Diagnostics::Debug::{
+            SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX, SetErrorMode,
+        };
+        // 禁止子进程缺少 CUDA 等动态库时弹出阻塞系统的 Windows 错误对话框。
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+    }
+
     let instance = match SingleInstance::acquire("io.basalt.helper") {
         Ok(Acquired::Held(inst)) => Some(inst),
         Ok(Acquired::Forwarded) => return Ok(()),

@@ -685,7 +685,16 @@ fn handle_start(
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if !is_process_alive(pid) {
-            let msg = format!("Basalt 进程（PID {pid}）在启动阶段提前退出，请查看日志");
+            let exit_code = child_handle
+                .lock()
+                .ok()
+                .and_then(|mut g| g.as_mut().and_then(|c| c.try_wait().ok().flatten()))
+                .and_then(|s| s.code());
+            let msg = if exit_code == Some(-1073741515_i32) {
+                "Basalt 启动失败（错误码 0xC0000135）：缺少 CUDA 等系统运行库 DLL（如 cublasLt64_13.dll），请确认本机已安装对应 CUDA Toolkit 并将其 bin 目录加入 PATH".to_owned()
+            } else {
+                format!("Basalt 进程（PID {pid}）在启动阶段提前退出，请查看日志")
+            };
             logs.push(LogLevel::Error, &msg);
             PersistedRuntimeState::default().save();
             if let Ok(mut g) = snapshot.write() {
@@ -1078,14 +1087,21 @@ fn poller_loop(
             && let Some(child) = ch.as_mut()
             && let Ok(Some(exit_status)) = child.try_wait()
         {
-            logs.push(
-                if exit_status.success() {
-                    LogLevel::Info
-                } else {
-                    LogLevel::Warn
-                },
-                format!("托管 Basalt 进程已退出（{exit_status}）"),
-            );
+            if exit_status.code() == Some(-1073741515_i32) {
+                logs.push(
+                    LogLevel::Error,
+                    "托管 Basalt 进程因缺少运行库 DLL 退出（0xC0000135），请检查 CUDA Toolkit 安装与 PATH",
+                );
+            } else {
+                logs.push(
+                    if exit_status.success() {
+                        LogLevel::Info
+                    } else {
+                        LogLevel::Warn
+                    },
+                    format!("托管 Basalt 进程已退出（{exit_status}）"),
+                );
+            }
             *ch = None;
             PersistedRuntimeState::default().save();
             if let Ok(mut g) = snapshot.write() {

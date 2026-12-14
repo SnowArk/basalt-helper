@@ -307,7 +307,13 @@ fn find_exe_in_dir(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn probe_exe_version(exe: &Path) -> String {
+enum ExeProbeResult {
+    Version(String),
+    MissingDll,
+    Unknown,
+}
+
+fn probe_exe_version(exe: &Path) -> ExeProbeResult {
     let mut cmd = Command::new(exe);
     cmd.arg("--version");
     #[cfg(windows)]
@@ -316,6 +322,9 @@ fn probe_exe_version(exe: &Path) -> String {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     if let Ok(out) = cmd.output() {
+        if out.status.code() == Some(-1073741515_i32) {
+            return ExeProbeResult::MissingDll;
+        }
         let combined = format!(
             "{}\n{}",
             String::from_utf8_lossy(&out.stdout),
@@ -323,10 +332,10 @@ fn probe_exe_version(exe: &Path) -> String {
         );
         let ver = format_version(parse_version_tuple(&combined));
         if !ver.is_empty() {
-            return ver;
+            return ExeProbeResult::Version(ver);
         }
     }
-    String::new()
+    ExeProbeResult::Unknown
 }
 
 pub fn probe_engine_dir(dir: &Path) -> EngineInstall {
@@ -359,25 +368,47 @@ pub fn probe_engine_dir(dir: &Path) -> EngineInstall {
     };
 
     let size_mb = dir_size_bytes(dir) / (1024 * 1024);
-    let mut version = probe_exe_version(&exe_path);
-    if version.is_empty() {
-        version = format_version(parse_version_tuple(&name));
+    let version_from_name = format_version(parse_version_tuple(&name));
+    if !version_from_name.is_empty() {
+        return EngineInstall {
+            dir: dir.to_path_buf(),
+            exe_path,
+            name,
+            version: version_from_name,
+            size_mb,
+            valid: true,
+            error: String::new(),
+        };
     }
-    let valid = !version.is_empty();
-    let error = if valid {
-        String::new()
-    } else {
-        "未能识别版本号".to_owned()
-    };
 
-    EngineInstall {
-        dir: dir.to_path_buf(),
-        exe_path,
-        name,
-        version,
-        size_mb,
-        valid,
-        error,
+    match probe_exe_version(&exe_path) {
+        ExeProbeResult::Version(ver) => EngineInstall {
+            dir: dir.to_path_buf(),
+            exe_path,
+            name,
+            version: ver,
+            size_mb,
+            valid: true,
+            error: String::new(),
+        },
+        ExeProbeResult::MissingDll => EngineInstall {
+            dir: dir.to_path_buf(),
+            exe_path,
+            name,
+            version: String::new(),
+            size_mb,
+            valid: false,
+            error: "缺少 CUDA 等运行库 DLL（错误码 0xC0000135）".to_owned(),
+        },
+        ExeProbeResult::Unknown => EngineInstall {
+            dir: dir.to_path_buf(),
+            exe_path,
+            name,
+            version: String::new(),
+            size_mb,
+            valid: false,
+            error: "未能识别版本号".to_owned(),
+        },
     }
 }
 
@@ -1108,13 +1139,21 @@ pub fn extract_and_install_zip(
             staging.clone()
         };
 
-        let probed = probe_engine_dir(&source_root);
-        let ver = if !probed.version.is_empty() {
-            probed.version.clone()
-        } else if !version_hint.is_empty() {
-            version_hint.to_owned()
+        if find_exe_in_dir(&source_root).is_none() {
+            return Err("压缩包内未找到可用的 basalt.exe".to_owned());
+        }
+        let ver_hint_clean = format_version(parse_version_tuple(version_hint));
+        let ver = if !ver_hint_clean.is_empty() {
+            ver_hint_clean
         } else {
-            "unknown".to_owned()
+            let probed = probe_engine_dir(&source_root);
+            if !probed.version.is_empty() {
+                probed.version
+            } else if !version_hint.is_empty() {
+                version_hint.to_owned()
+            } else {
+                "unknown".to_owned()
+            }
         };
 
         let mut target = repo_dir.join(format!("basalt-v{ver}-{}", target_platform()));
