@@ -152,6 +152,8 @@ pub struct EngineService {
     app_cfg: Arc<RwLock<AppConfig>>,
     app_cfg_rev: Arc<AtomicU64>,
     engines_rev: Arc<AtomicU64>,
+    cmd_seq: Arc<AtomicU64>,
+    fast_poll_until: Arc<Mutex<Option<Instant>>>,
     engine_downloader: DownloadHandle,
     logs: Arc<LogStore>,
     cmd_tx: Sender<EngineCommand>,
@@ -207,6 +209,8 @@ impl EngineService {
         let app_cfg = Arc::new(RwLock::new(initial_config.clone()));
         let app_cfg_rev = Arc::new(AtomicU64::new(0));
         let engines_rev = Arc::new(AtomicU64::new(0));
+        let cmd_seq = Arc::new(AtomicU64::new(0));
+        let fast_poll_until: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
         let engine_downloader = DownloadHandle::new();
         let child_handle: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
         let op_in_flight = Arc::new(AtomicBool::new(false));
@@ -222,6 +226,7 @@ impl EngineService {
             let remote_logs = remote_logs.clone();
             let remote_client = remote_client.clone();
             let app_cfg = app_cfg.clone();
+            let cmd_seq = cmd_seq.clone();
             let logs = logs.clone();
             let child_handle = child_handle.clone();
             let op_in_flight = op_in_flight.clone();
@@ -236,6 +241,7 @@ impl EngineService {
                         remote_logs,
                         remote_client,
                         app_cfg,
+                        cmd_seq,
                         logs,
                         child_handle,
                         op_in_flight,
@@ -252,6 +258,8 @@ impl EngineService {
             let remote_logs = remote_logs.clone();
             let remote_client = remote_client.clone();
             let app_cfg = app_cfg.clone();
+            let cmd_seq = cmd_seq.clone();
+            let fast_poll_until = fast_poll_until.clone();
             let logs = logs.clone();
             let child_handle = child_handle.clone();
             let op_in_flight = op_in_flight.clone();
@@ -265,6 +273,8 @@ impl EngineService {
                         remote_logs,
                         remote_client,
                         app_cfg,
+                        cmd_seq,
+                        fast_poll_until,
                         logs,
                         child_handle,
                         op_in_flight,
@@ -288,6 +298,8 @@ impl EngineService {
             app_cfg,
             app_cfg_rev,
             engines_rev,
+            cmd_seq,
+            fast_poll_until,
             engine_downloader,
             logs,
             cmd_tx,
@@ -381,6 +393,72 @@ impl EngineService {
     }
 
     pub fn send(&self, cmd: EngineCommand) {
+        match &cmd {
+            EngineCommand::Start
+            | EngineCommand::Stop
+            | EngineCommand::Restart
+            | EngineCommand::UnloadModel
+            | EngineCommand::LoadModel => {
+                self.cmd_seq.fetch_add(1, Ordering::SeqCst);
+                if let Ok(mut u) = self.fast_poll_until.lock() {
+                    *u = Some(Instant::now() + Duration::from_secs(10));
+                }
+                let (next_phase, busy_msg, log_msg) = match cmd {
+                    EngineCommand::Start => (
+                        EnginePhase::Starting,
+                        "正在启动 Basalt 引擎...",
+                        "已发出启动指令，正在启动 Basalt 引擎...",
+                    ),
+                    EngineCommand::Stop => (
+                        EnginePhase::Stopping,
+                        "正在停止 Basalt 进程...",
+                        "已发出停止指令，正在停止 Basalt 进程...",
+                    ),
+                    EngineCommand::Restart => (
+                        EnginePhase::Starting,
+                        "正在重启 Basalt 引擎...",
+                        "已发出重启指令，正在重启 Basalt 引擎...",
+                    ),
+                    EngineCommand::UnloadModel => (
+                        EnginePhase::Unloading,
+                        "正在请求卸载模型...",
+                        "已发出卸载模型指令，请稍候...",
+                    ),
+                    EngineCommand::LoadModel => (
+                        EnginePhase::Loading,
+                        "正在请求加载模型...",
+                        "已发出加载模型指令，请稍候...",
+                    ),
+                    _ => unreachable!(),
+                };
+                if let Ok(mut g) = self.snapshot.write() {
+                    g.phase = next_phase;
+                    g.busy_message = Some(busy_msg.to_owned());
+                    g.last_error = None;
+                    g.last_release_note = None;
+                }
+                let is_remote = self
+                    .app_cfg
+                    .read()
+                    .map(|c| c.connection_mode == ConnectionMode::RemoteHelper)
+                    .unwrap_or(false);
+                if is_remote {
+                    if let Ok(mut lg) = self.remote_logs.write() {
+                        let next_seq = lg.last().map(|e| e.seq + 1).unwrap_or(1);
+                        lg.push(LogEntry {
+                            seq: next_seq,
+                            time: chrono::Local::now().format("%H:%M:%S").to_string(),
+                            level: LogLevel::Info,
+                            text: log_msg.to_owned(),
+                        });
+                    }
+                } else {
+                    self.logs.push(LogLevel::Info, log_msg);
+                }
+                wake_ui(&self.waker_slot);
+            }
+            _ => {}
+        }
         let _ = self.cmd_tx.send(cmd);
     }
 
@@ -496,6 +574,7 @@ fn worker_loop(
     remote_logs: Arc<RwLock<Vec<LogEntry>>>,
     remote_client: Arc<RwLock<Option<RemoteHelperClient>>>,
     app_cfg: Arc<RwLock<AppConfig>>,
+    cmd_seq: Arc<AtomicU64>,
     logs: Arc<LogStore>,
     child_handle: Arc<Mutex<Option<Child>>>,
     op_in_flight: Arc<AtomicBool>,
@@ -570,17 +649,43 @@ fn worker_loop(
                         _ => "",
                     };
                     if let Some(rc) = remote_client.read().ok().and_then(|g| g.clone()) {
-                        if let Err(err) = rc.engine_action(action_name) {
-                            set_error(&snapshot, err.clone());
-                            push_notify(
-                                &notify_tx,
-                                &waker_slot,
-                                "remote-op-err",
-                                "远程操作失败",
-                                err,
-                            );
+                        let seq_before = cmd_seq.load(Ordering::SeqCst);
+                        match rc.engine_action(action_name) {
+                            Ok(()) => {
+                                std::thread::sleep(Duration::from_millis(120));
+                                if cmd_seq.load(Ordering::SeqCst) == seq_before
+                                    && let Ok(dto) = rc.fetch_snapshot()
+                                {
+                                    let mut next_snap = dto.into_service_snapshot();
+                                    next_snap.remote_conn = RemoteConnState::Connected;
+                                    if let Ok(mut g) = snapshot.write() {
+                                        *g = next_snap;
+                                    }
+                                }
+                                if let Ok(lines) = rc.fetch_logs()
+                                    && let Ok(mut lg) = remote_logs.write()
+                                {
+                                    *lg = lines;
+                                }
+                            }
+                            Err(err) => {
+                                if let Ok(mut g) = snapshot.write() {
+                                    g.phase = EnginePhase::Stopped;
+                                }
+                                set_error(&snapshot, err.clone());
+                                push_notify(
+                                    &notify_tx,
+                                    &waker_slot,
+                                    "remote-op-err",
+                                    "远程操作失败",
+                                    err,
+                                );
+                            }
                         }
                     } else {
+                        if let Ok(mut g) = snapshot.write() {
+                            g.phase = EnginePhase::Stopped;
+                        }
                         set_error(&snapshot, "尚未配置远程助手服务地址".to_owned());
                     }
                     wake_ui(&waker_slot);
@@ -667,6 +772,9 @@ fn handle_start(
     if let Some(err) = &basalt_cfg.error {
         let msg = format!("无法启动：{err}");
         logs.push(LogLevel::Error, &msg);
+        if let Ok(mut g) = snapshot.write() {
+            g.phase = EnginePhase::Stopped;
+        }
         set_error(snapshot, msg.clone());
         push_notify(notify_tx, waker_slot, "start-failed", "Basalt 启动失败", msg);
         return;
@@ -676,6 +784,9 @@ fn handle_start(
         Ok(u) => u,
         Err(err) => {
             logs.push(LogLevel::Error, &err);
+            if let Ok(mut g) = snapshot.write() {
+                g.phase = EnginePhase::Stopped;
+            }
             set_error(snapshot, err.clone());
             push_notify(notify_tx, waker_slot, "start-failed", "Basalt 启动失败", err);
             return;
@@ -684,10 +795,12 @@ fn handle_start(
 
     // 检查是否已在运行。
     let client = BasaltClient::new(&api_base, &api_key);
-    if client.health().is_ok() {
+    if let Ok(h) = client.health() {
         let msg = format!("目标地址 {api_base} 上已有 Basalt 在运行");
         logs.push(LogLevel::Warn, &msg);
         if let Ok(mut g) = snapshot.write() {
+            g.phase = phase_from_health(&h);
+            g.health = Some(h);
             g.busy_message = None;
             g.last_error = Some(msg);
         }
@@ -697,6 +810,9 @@ fn handle_start(
     let Some(exe) = cfg.resolved_basalt_exe() else {
         let msg = "尚未配置 basalt.exe 路径，请先到「设置」页填写".to_owned();
         logs.push(LogLevel::Error, &msg);
+        if let Ok(mut g) = snapshot.write() {
+            g.phase = EnginePhase::Stopped;
+        }
         set_error(snapshot, msg.clone());
         push_notify(notify_tx, waker_slot, "start-failed", "Basalt 启动失败", msg);
         return;
@@ -704,6 +820,9 @@ fn handle_start(
     let Some(cfg_path) = cfg.resolved_config_path() else {
         let msg = "尚未配置原生 basalt_config.json 路径".to_owned();
         logs.push(LogLevel::Error, &msg);
+        if let Ok(mut g) = snapshot.write() {
+            g.phase = EnginePhase::Stopped;
+        }
         set_error(snapshot, msg.clone());
         push_notify(notify_tx, waker_slot, "start-failed", "Basalt 启动失败", msg);
         return;
@@ -1129,6 +1248,8 @@ fn poller_loop(
     remote_logs: Arc<RwLock<Vec<LogEntry>>>,
     remote_client: Arc<RwLock<Option<RemoteHelperClient>>>,
     app_cfg: Arc<RwLock<AppConfig>>,
+    cmd_seq: Arc<AtomicU64>,
+    fast_poll_until: Arc<Mutex<Option<Instant>>>,
     logs: Arc<LogStore>,
     child_handle: Arc<Mutex<Option<Child>>>,
     op_in_flight: Arc<AtomicBool>,
@@ -1146,13 +1267,18 @@ fn poller_loop(
         // 远程助手 C/S 客户端模式：直接从远端 basalt-helper 服务端同步全量状态、硬件与日志。
         if cfg.connection_mode == ConnectionMode::RemoteHelper {
             let rc_opt = remote_client.read().ok().and_then(|g| g.clone());
+            let poll_seq = cmd_seq.load(Ordering::SeqCst);
+            let mut transitioning = false;
             match rc_opt {
                 Some(rc) => match rc.fetch_snapshot() {
                     Ok(dto) => {
                         let mut next_snap = dto.into_service_snapshot();
                         next_snap.remote_conn = RemoteConnState::Connected;
                         let cur_phase = next_snap.phase;
-                        if let Ok(mut g) = snapshot.write() {
+                        transitioning = cur_phase.is_transitioning();
+                        if poll_seq == cmd_seq.load(Ordering::SeqCst)
+                            && let Ok(mut g) = snapshot.write()
+                        {
                             *g = next_snap;
                         }
                         let need_logs = win_open
@@ -1160,6 +1286,7 @@ fn poller_loop(
                         let mut logs_updated = false;
                         if need_logs
                             && let Ok(lines) = rc.fetch_logs()
+                            && poll_seq == cmd_seq.load(Ordering::SeqCst)
                             && let Ok(mut lg) = remote_logs.write()
                         {
                             logs_updated = lg.len() != lines.len()
@@ -1173,7 +1300,9 @@ fn poller_loop(
                         }
                     }
                     Err(err) => {
-                        if let Ok(mut g) = snapshot.write() {
+                        if poll_seq == cmd_seq.load(Ordering::SeqCst)
+                            && let Ok(mut g) = snapshot.write()
+                        {
                             g.phase = EnginePhase::Stopped;
                             g.last_error = Some(err);
                             g.busy_message = None;
@@ -1190,7 +1319,18 @@ fn poller_loop(
                     }
                 }
             }
-            let sleep_ms = if win_open { 1500 } else { 3000 };
+            let fast_active = fast_poll_until
+                .lock()
+                .ok()
+                .and_then(|g| *g)
+                .is_some_and(|until| Instant::now() < until);
+            let sleep_ms = if transitioning || fast_active {
+                400
+            } else if win_open {
+                1500
+            } else {
+                3000
+            };
             std::thread::sleep(Duration::from_millis(sleep_ms));
             continue;
         }

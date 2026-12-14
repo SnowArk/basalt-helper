@@ -362,7 +362,7 @@ fn handle_request(
         };
         if u == expected_u && verify_password(p, &cfg.web_password_hash) {
             auth.clear_failures(&peer_ip);
-            let token = auth.new_session();
+            let token = auth.new_session_for(&peer_ip);
             if let Some(w) = service.waker() {
                 w.wake();
             }
@@ -419,7 +419,7 @@ fn handle_request(
             );
             return;
         }
-        if !auth.session_valid(&req_tok) {
+        if !auth.touch_session(&req_tok, &peer_ip) {
             if path.starts_with("/api/") {
                 respond_json(req, 401, &json!({ "error": "未登录或会话已过期" }));
             } else {
@@ -433,7 +433,7 @@ fn handle_request(
             return;
         }
     } else if path == "/api/snapshot" {
-        if req_tok.is_empty() || !auth.session_valid(&req_tok) {
+        if req_tok.is_empty() || !auth.touch_session(&req_tok, &peer_ip) {
             auth.touch_anon_client(&peer_ip);
         }
     }

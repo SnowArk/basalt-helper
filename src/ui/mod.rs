@@ -724,33 +724,51 @@ impl App for BasaltApp {
 
                         let web_status_top = self.web_server.status();
                         if web_status_top.running {
-                            let client_cnt = self.web_server.auth().active_client_count();
-                            ui.container(
-                                Style::row()
-                                    .items_center()
-                                    .gap(6)
-                                    .px(10)
-                                    .py(4)
-                                    .bg(pal.success_container)
-                                    .border(1.0, pal.success)
-                                    .rounded(9999)
-                                    .layout_priority(1.0),
-                            )
-                            .children(|ui| {
-                                ui.container(
-                                    Style::default().w(7).h(7).bg(pal.success).rounded(9999),
-                                );
-                                ui.icon(IconName::Globe)
-                                    .size(13)
-                                    .text_color(pal.on_success_container);
-                                ui.text(format_args!(
-                                    "已启动远程管理服务 · {client_cnt} 个客户端连接"
-                                ))
-                                .text_sm()
-                                .font_medium()
-                                .text_color(pal.on_success_container)
-                                .truncate();
-                            });
+                            let clients = self.web_server.auth().active_clients();
+                            let client_cnt = clients.len();
+                            let (_, pill_resp) = ui
+                                .container(
+                                    Style::row()
+                                        .items_center()
+                                        .gap(6)
+                                        .px(10)
+                                        .py(4)
+                                        .bg(pal.success_container)
+                                        .border(1.0, pal.success)
+                                        .rounded(9999)
+                                        .layout_priority(1.0),
+                                )
+                                .children_with_response(|ui| {
+                                    ui.container(
+                                        Style::default().w(7).h(7).bg(pal.success).rounded(9999),
+                                    );
+                                    ui.icon(IconName::Globe)
+                                        .size(13)
+                                        .text_color(pal.on_success_container);
+                                    ui.text(format_args!(
+                                        "已启动远程管理服务 · {client_cnt} 个客户端连接"
+                                    ))
+                                    .text_sm()
+                                    .font_medium()
+                                    .text_color(pal.on_success_container)
+                                    .truncate();
+                                });
+                            let tip = if clients.is_empty() {
+                                "远程管理服务运行中，当前暂无活跃客户端连接".to_owned()
+                            } else {
+                                let mut lines = vec![format!("已连接客户端（{client_cnt}）：")];
+                                for (idx, c) in clients.iter().enumerate() {
+                                    lines.push(format!(
+                                        "{}. {}（{} · {} 秒前活跃）",
+                                        idx + 1,
+                                        c.ip,
+                                        c.kind,
+                                        c.idle_secs
+                                    ));
+                                }
+                                lines.join("\n")
+                            };
+                            ui.tooltip(&pill_resp, tip);
                         }
 
                         ui.container(

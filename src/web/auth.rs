@@ -114,9 +114,25 @@ fn from_hex_digit(b: u8) -> Option<u8> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveClientInfo {
+    pub ip: String,
+    pub kind: &'static str,
+    pub idle_secs: u64,
+}
+
 struct SessionEntry {
     expiry: Instant,
     last_seen: Instant,
+    peer_ip: String,
+}
+
+fn normalize_peer_ip(ip: &str) -> String {
+    let trimmed = ip.trim();
+    trimmed
+        .strip_prefix("::ffff:")
+        .unwrap_or(trimmed)
+        .to_owned()
 }
 
 #[derive(Default)]
@@ -137,12 +153,13 @@ impl AuthStore {
         }
     }
 
-    pub fn new_session(&self) -> String {
+    pub fn new_session_for(&self, peer_ip: &str) -> String {
         let token = generate_session_token();
         let now = Instant::now();
         let entry = SessionEntry {
             expiry: now + Duration::from_secs(SESSION_TTL_SECS),
             last_seen: now,
+            peer_ip: normalize_peer_ip(peer_ip),
         };
         if let Ok(mut g) = self.inner.lock() {
             g.sessions.insert(token.clone(), entry);
@@ -150,7 +167,7 @@ impl AuthStore {
         token
     }
 
-    pub fn session_valid(&self, token: &str) -> bool {
+    pub fn touch_session(&self, token: &str, peer_ip: &str) -> bool {
         if token.is_empty() {
             return false;
         }
@@ -161,6 +178,10 @@ impl AuthStore {
         match g.sessions.get_mut(token) {
             Some(entry) if entry.expiry > now => {
                 entry.last_seen = now;
+                let norm = normalize_peer_ip(peer_ip);
+                if !norm.is_empty() {
+                    entry.peer_ip = norm;
+                }
                 true
             }
             Some(_) => {
@@ -172,17 +193,18 @@ impl AuthStore {
     }
 
     pub fn touch_anon_client(&self, peer_ip: &str) {
-        if peer_ip.is_empty() {
+        let norm = normalize_peer_ip(peer_ip);
+        if norm.is_empty() {
             return;
         }
         if let Ok(mut g) = self.inner.lock() {
-            g.anon_clients.insert(peer_ip.to_owned(), Instant::now());
+            g.anon_clients.insert(norm, Instant::now());
         }
     }
 
-    pub fn active_client_count(&self) -> usize {
+    pub fn active_clients(&self) -> Vec<ActiveClientInfo> {
         let Ok(mut g) = self.inner.lock() else {
-            return 0;
+            return Vec::new();
         };
         let now = Instant::now();
         let active_window = Duration::from_secs(ACTIVE_CLIENT_WINDOW_SECS);
@@ -190,12 +212,30 @@ impl AuthStore {
         g.anon_clients
             .retain(|_, &mut seen| now.duration_since(seen) <= active_window);
 
-        let active_sessions = g
+        let mut list: Vec<ActiveClientInfo> = g
             .sessions
             .values()
             .filter(|entry| now.duration_since(entry.last_seen) <= active_window)
-            .count();
-        active_sessions + g.anon_clients.len()
+            .map(|entry| ActiveClientInfo {
+                ip: if entry.peer_ip.is_empty() {
+                    "未知地址".to_owned()
+                } else {
+                    entry.peer_ip.clone()
+                },
+                kind: "已认证客户端",
+                idle_secs: now.duration_since(entry.last_seen).as_secs(),
+            })
+            .collect();
+
+        for (ip, &seen) in &g.anon_clients {
+            list.push(ActiveClientInfo {
+                ip: ip.clone(),
+                kind: "本机免密访问",
+                idle_secs: now.duration_since(seen).as_secs(),
+            });
+        }
+        list.sort_by(|a, b| a.ip.cmp(&b.ip).then_with(|| a.idle_secs.cmp(&b.idle_secs)));
+        list
     }
 
     pub fn drop_session(&self, token: &str) {
@@ -302,15 +342,16 @@ mod tests {
     #[test]
     fn manages_memory_sessions() {
         let store = AuthStore::new();
-        let tok = store.new_session();
-        assert!(store.session_valid(&tok));
-        assert_eq!(store.active_client_count(), 1);
+        let tok = store.new_session_for("::ffff:192.168.1.25");
+        assert!(store.touch_session(&tok, "192.168.1.25"));
+        assert_eq!(store.active_clients().len(), 1);
+        assert_eq!(store.active_clients()[0].ip, "192.168.1.25");
         store.touch_anon_client("127.0.0.1");
-        assert_eq!(store.active_client_count(), 2);
+        assert_eq!(store.active_clients().len(), 2);
         store.drop_session(&tok);
-        assert!(!store.session_valid(&tok));
-        assert_eq!(store.active_client_count(), 1);
+        assert!(!store.touch_session(&tok, ""));
+        assert_eq!(store.active_clients().len(), 1);
         store.drop_all_sessions();
-        assert_eq!(store.active_client_count(), 0);
+        assert_eq!(store.active_clients().len(), 0);
     }
 }
