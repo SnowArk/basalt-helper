@@ -14,6 +14,7 @@ pub const SESSION_COOKIE: &str = "basalt_session";
 pub const LOCK_AFTER_FAILS: usize = 5;
 pub const LOCK_WINDOW_SECS: u64 = 1800;
 pub const SESSION_TTL_SECS: u64 = 24 * 3600;
+pub const ACTIVE_CLIENT_WINDOW_SECS: u64 = 12;
 
 pub fn generate_access_code(len: usize) -> String {
     const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
@@ -113,9 +114,15 @@ fn from_hex_digit(b: u8) -> Option<u8> {
     }
 }
 
+struct SessionEntry {
+    expiry: Instant,
+    last_seen: Instant,
+}
+
 #[derive(Default)]
 struct AuthInner {
-    sessions: HashMap<String, Instant>,
+    sessions: HashMap<String, SessionEntry>,
+    anon_clients: HashMap<String, Instant>,
     failures: HashMap<String, Vec<Instant>>,
 }
 
@@ -132,9 +139,13 @@ impl AuthStore {
 
     pub fn new_session(&self) -> String {
         let token = generate_session_token();
-        let expiry = Instant::now() + Duration::from_secs(SESSION_TTL_SECS);
+        let now = Instant::now();
+        let entry = SessionEntry {
+            expiry: now + Duration::from_secs(SESSION_TTL_SECS),
+            last_seen: now,
+        };
         if let Ok(mut g) = self.inner.lock() {
-            g.sessions.insert(token.clone(), expiry);
+            g.sessions.insert(token.clone(), entry);
         }
         token
     }
@@ -147,14 +158,44 @@ impl AuthStore {
             return false;
         };
         let now = Instant::now();
-        match g.sessions.get(token).copied() {
-            Some(exp) if exp > now => true,
+        match g.sessions.get_mut(token) {
+            Some(entry) if entry.expiry > now => {
+                entry.last_seen = now;
+                true
+            }
             Some(_) => {
                 g.sessions.remove(token);
                 false
             }
             None => false,
         }
+    }
+
+    pub fn touch_anon_client(&self, peer_ip: &str) {
+        if peer_ip.is_empty() {
+            return;
+        }
+        if let Ok(mut g) = self.inner.lock() {
+            g.anon_clients.insert(peer_ip.to_owned(), Instant::now());
+        }
+    }
+
+    pub fn active_client_count(&self) -> usize {
+        let Ok(mut g) = self.inner.lock() else {
+            return 0;
+        };
+        let now = Instant::now();
+        let active_window = Duration::from_secs(ACTIVE_CLIENT_WINDOW_SECS);
+        g.sessions.retain(|_, entry| entry.expiry > now);
+        g.anon_clients
+            .retain(|_, &mut seen| now.duration_since(seen) <= active_window);
+
+        let active_sessions = g
+            .sessions
+            .values()
+            .filter(|entry| now.duration_since(entry.last_seen) <= active_window)
+            .count();
+        active_sessions + g.anon_clients.len()
     }
 
     pub fn drop_session(&self, token: &str) {
@@ -166,6 +207,7 @@ impl AuthStore {
     pub fn drop_all_sessions(&self) {
         if let Ok(mut g) = self.inner.lock() {
             g.sessions.clear();
+            g.anon_clients.clear();
         }
     }
 
@@ -262,7 +304,13 @@ mod tests {
         let store = AuthStore::new();
         let tok = store.new_session();
         assert!(store.session_valid(&tok));
+        assert_eq!(store.active_client_count(), 1);
+        store.touch_anon_client("127.0.0.1");
+        assert_eq!(store.active_client_count(), 2);
         store.drop_session(&tok);
         assert!(!store.session_valid(&tok));
+        assert_eq!(store.active_client_count(), 1);
+        store.drop_all_sessions();
+        assert_eq!(store.active_client_count(), 0);
     }
 }

@@ -154,7 +154,7 @@ pub fn show_expert_heatmap(ui: &mut Ui<'_>, map: &ExpertsMap, engine_running: bo
     // 热力图主体 Canvas
     let tiers = map.tier.clone();
     let routed = map.routed.clone();
-    ui.canvas(Sizing::FILL, 220.0).paint(move |p| {
+    ui.canvas(Sizing::FILL, 280.0).paint(move |p| {
         let (w, h) = p.size();
         if w <= 4.0 || h <= 4.0 || tiers.is_empty() {
             return;

@@ -363,6 +363,9 @@ fn handle_request(
         if u == expected_u && verify_password(p, &cfg.web_password_hash) {
             auth.clear_failures(&peer_ip);
             let token = auth.new_session();
+            if let Some(w) = service.waker() {
+                w.wake();
+            }
             let mut resp = Response::from_string(
                 json!({ "ok": true, "token": token }).to_string(),
             )
@@ -390,6 +393,9 @@ fn handle_request(
     if method == Method::Post && path == "/api/logout" {
         let tok = extract_session_token(&req);
         auth.drop_session(&tok);
+        if let Some(w) = service.waker() {
+            w.wake();
+        }
         let mut resp = Response::from_string(json!({ "ok": true }).to_string());
         if let Ok(h) = Header::from_bytes(
             "Set-Cookie",
@@ -403,6 +409,7 @@ fn handle_request(
 
     // 鉴权拦截：非本机连接（或显式要求鉴权时）必须通过会话校验。
     let must_auth = !loopback || require_auth_header(&req);
+    let req_tok = extract_session_token(&req);
     if must_auth {
         if !password_is_set(&cfg.web_password_hash) {
             respond_json(
@@ -412,8 +419,7 @@ fn handle_request(
             );
             return;
         }
-        let tok = extract_session_token(&req);
-        if !auth.session_valid(&tok) {
+        if !auth.session_valid(&req_tok) {
             if path.starts_with("/api/") {
                 respond_json(req, 401, &json!({ "error": "未登录或会话已过期" }));
             } else {
@@ -425,6 +431,10 @@ fn handle_request(
                 let _ = req.respond(resp);
             }
             return;
+        }
+    } else if path == "/api/snapshot" {
+        if req_tok.is_empty() || !auth.session_valid(&req_tok) {
+            auth.touch_anon_client(&peer_ip);
         }
     }
 

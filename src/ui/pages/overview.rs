@@ -151,7 +151,193 @@ pub fn show(
                 ui.alert(note).title("资源已释放").success();
             }
 
-            // 第一排：引擎与模型 + 显存与内存（响应式双列/单列等高）
+            // 第一排：模型接口与控制（最顶上，合并启停与加载/卸载按钮）
+            fluent_card(ui, &pal).w_fill().p(20).gap(14).children(|ui| {
+                ui.row().w_fill().flex_wrap().items_center().gap(10).children(|ui| {
+                    card_header(ui, &pal, IconName::Terminal, &tr("section-api-control"));
+                    ui.spacer();
+                    ui.container(
+                        Style::row()
+                            .items_center()
+                            .gap(8)
+                            .px(10)
+                            .py(4)
+                            .bg(pal.well)
+                            .border(1.0, pal.border)
+                            .rounded(8),
+                    )
+                    .children(|ui| {
+                        ui.text("API 地址").text_sm().muted();
+                        ui.text(&snap.api_base)
+                            .mono()
+                            .text_sm()
+                            .text_color(pal.primary)
+                            .truncate();
+                        if ui
+                            .button(tr("btn-copy"))
+                            .small()
+                            .ghost()
+                            .icon(IconName::Copy)
+                            .clicked()
+                        {
+                            ui.copy_text(&snap.api_base);
+                            ui.toast("已复制 API 地址");
+                        }
+                        if !snap.api_key.is_empty() {
+                            ui.container(Style::default().w(1).h(12).bg(pal.border));
+                            let shown_key = if state.show_api_key {
+                                snap.api_key.as_str()
+                            } else {
+                                "••••••••"
+                            };
+                            ui.text(format_args!("Key: {shown_key}"))
+                                .mono()
+                                .text_sm()
+                                .muted();
+                            if ui
+                                .button(if state.show_api_key { "隐藏" } else { "显示" })
+                                .small()
+                                .ghost()
+                                .clicked()
+                            {
+                                state.show_api_key = !state.show_api_key;
+                            }
+                        }
+                    });
+                });
+
+                let running = snap.phase.is_running();
+                let busy = snap.phase.is_transitioning();
+                let can_manage_proc = !is_direct_remote;
+                let can_start =
+                    can_manage_proc && !running && !busy && snap.basalt_config.error.is_none();
+                let can_stop = can_manage_proc && running && !busy;
+
+                ui.row().w_fill().flex_wrap().items_center().gap(10).children(|ui| {
+                    match snap.phase {
+                        EnginePhase::Stopped => {
+                            if ui
+                                .button(tr("btn-start"))
+                                .primary()
+                                .icon(IconName::Play)
+                                .disabled(!can_start)
+                                .tooltip(if is_direct_remote {
+                                    "直连远程 Basalt 不支持启停进程，请在远端开启 Basalt 助手服务后连接"
+                                } else {
+                                    "按原生配置启动 Basalt 引擎"
+                                })
+                                .clicked()
+                            {
+                                action = OverviewAction::SendCommand(EngineCommand::Start);
+                            }
+                        }
+                        EnginePhase::Starting => {
+                            ui.button(tr("btn-start"))
+                                .primary()
+                                .icon(IconName::Play)
+                                .loading(true)
+                                .disabled(true);
+                        }
+                        EnginePhase::Stopping => {
+                            ui.button(tr("btn-stop"))
+                                .danger()
+                                .icon(IconName::Stop)
+                                .loading(true)
+                                .disabled(true);
+                        }
+                        _ => {
+                            if ui
+                                .button(tr("btn-stop"))
+                                .danger()
+                                .icon(IconName::Stop)
+                                .disabled(!can_stop)
+                                .tooltip(if is_direct_remote {
+                                    "直连远程 Basalt 不支持停止进程，请在远端开启 Basalt 助手服务后连接"
+                                } else {
+                                    "停止 Basalt 进程树"
+                                })
+                                .clicked()
+                            {
+                                action = OverviewAction::SendCommand(EngineCommand::Stop);
+                            }
+                        }
+                    }
+
+                    if ui
+                        .button(tr("btn-restart"))
+                        .outline()
+                        .icon(IconName::Refresh)
+                        .disabled(!can_stop)
+                        .clicked()
+                    {
+                        action = OverviewAction::SendCommand(EngineCommand::Restart);
+                    }
+
+                    ui.container(Style::default().w(1).h(20).mx(4).bg(pal.border));
+
+                    match snap.phase {
+                        EnginePhase::RunningLoaded => {
+                            if ui
+                                .button(tr("btn-unload"))
+                                .outline()
+                                .icon(IconName::UploadLine)
+                                .tooltip("释放模型占用的显存与内存，保留 Basalt 服务进程")
+                                .clicked()
+                            {
+                                action = OverviewAction::SendCommand(EngineCommand::UnloadModel);
+                            }
+                        }
+                        EnginePhase::Unloading => {
+                            ui.button(tr("btn-unload"))
+                                .outline()
+                                .icon(IconName::UploadLine)
+                                .loading(true)
+                                .disabled(true);
+                        }
+                        EnginePhase::Loading => {
+                            ui.button(tr("btn-load"))
+                                .primary()
+                                .icon(IconName::DownloadLine)
+                                .loading(true)
+                                .disabled(true);
+                        }
+                        EnginePhase::RunningUnloaded => {
+                            if ui
+                                .button(tr("btn-load"))
+                                .primary()
+                                .icon(IconName::DownloadLine)
+                                .tooltip("重新加载模型权重至显存/内存")
+                                .clicked()
+                            {
+                                action = OverviewAction::SendCommand(EngineCommand::LoadModel);
+                            }
+                        }
+                        EnginePhase::Stopped | EnginePhase::Starting | EnginePhase::Stopping => {
+                            ui.button(tr("btn-load"))
+                                .outline()
+                                .icon(IconName::DownloadLine)
+                                .disabled(true)
+                                .tooltip("启动 Basalt 引擎后可控制模型加载与卸载");
+                        }
+                    }
+
+                    ui.spacer();
+
+                    if ui
+                        .button(tr("btn-web-console"))
+                        .ghost()
+                        .icon(IconName::ExternalLink)
+                        .disabled(!running)
+                        .clicked()
+                    {
+                        if let Err(err) = shell::open_url(&snap.api_base) {
+                            ui.toast(err);
+                        }
+                    }
+                });
+            });
+
+            // 第二排：引擎与模型 + 显存与内存
             ui.grid(300).items_stretch().gap(16).children(|ui| {
                 fluent_card(ui, &pal).w_fill().p(20).gap(12).children(|ui| {
                     ui.row().w_fill().flex_wrap().items_center().gap(8).children(|ui| {
@@ -377,153 +563,163 @@ pub fn show(
                 });
             });
 
-            // 第二排：模型接口与控制
-            fluent_card(ui, &pal).w_fill().p(20).gap(14).children(|ui| {
-                ui.row().w_fill().flex_wrap().items_center().gap(10).children(|ui| {
-                    card_header(ui, &pal, IconName::Terminal, &tr("section-api-control"));
-                    ui.spacer();
-                    ui.container(
-                        Style::row()
-                            .items_center()
-                            .gap(8)
-                            .px(10)
-                            .py(4)
-                            .bg(pal.well)
-                            .border(1.0, pal.border)
-                            .rounded(8),
-                    )
-                    .children(|ui| {
-                        ui.text("API 地址").text_sm().muted();
-                        ui.text(&snap.api_base)
-                            .mono()
-                            .text_sm()
-                            .text_color(pal.primary)
-                            .truncate();
-                        if ui
-                            .button(tr("btn-copy"))
-                            .small()
-                            .ghost()
-                            .icon(IconName::Copy)
-                            .clicked()
+            // 第三排：引擎侧指标 + 占用预估（小模块）
+            ui.grid(300).items_stretch().gap(16).children(|ui| {
+                fluent_card(ui, &pal).w_fill().p(20).gap(12).children(|ui| {
+                    ui.row().w_fill().items_center().gap(8).children(|ui| {
+                        card_header(ui, &pal, IconName::Zap, &tr("section-engine-metrics"));
+                        ui.spacer();
+                        if let Some(m) = &snap.metrics
+                            && !m.state.is_empty()
                         {
-                            ui.copy_text(&snap.api_base);
-                            ui.toast("已复制 API 地址");
-                        }
-                        if !snap.api_key.is_empty() {
-                            ui.container(Style::default().w(1).h(12).bg(pal.border));
-                            let shown_key = if state.show_api_key {
-                                snap.api_key.as_str()
-                            } else {
-                                "••••••••"
-                            };
-                            ui.text(format_args!("Key: {shown_key}"))
-                                .mono()
-                                .text_sm()
-                                .muted();
-                            if ui
-                                .button(if state.show_api_key { "隐藏" } else { "显示" })
-                                .small()
-                                .ghost()
-                                .clicked()
-                            {
-                                state.show_api_key = !state.show_api_key;
-                            }
+                            ui.badge(format_args!("引擎态：{}", m.state));
                         }
                     });
+
+                    if let Some(m) = &snap.metrics {
+                        ui.row().w_fill().items_stretch().gap(10).children(|ui| {
+                            inset_stat_tile(ui, &pal, "解码速度", &format!("{:.1} tok/s", m.decode_tps));
+                            inset_stat_tile(ui, &pal, "预填充速度", &format!("{:.1} tok/s", m.prefill_tps));
+                        });
+                        ui.row().w_fill().items_stretch().gap(10).children(|ui| {
+                            inset_stat_tile(
+                                ui,
+                                &pal,
+                                "草稿命中率",
+                                &m.draft_hit_pct()
+                                    .map(|p| format!("{p:.1}% ({}/{})", m.draft_ok, m.draft_total))
+                                    .unwrap_or_else(|| "-".to_owned()),
+                            );
+                            inset_stat_tile(
+                                ui,
+                                &pal,
+                                "前缀缓存 / 首字延迟",
+                                &format!(
+                                    "{:.1}% · {}",
+                                    m.prefix_hit_pct,
+                                    m.ttft_s
+                                        .map(|v| format!("{v:.2}s"))
+                                        .unwrap_or_else(|| "-".to_owned())
+                                ),
+                            );
+                        });
+                        ui.row().w_fill().items_stretch().gap(10).children(|ui| {
+                            inset_stat_tile(
+                                ui,
+                                &pal,
+                                "当前槽位 / 请求累计",
+                                &format!(
+                                    "运行 {} 排队 {} · {} 次",
+                                    m.running, m.waiting, m.requests_total
+                                ),
+                            );
+                            inset_stat_tile(
+                                ui,
+                                &pal,
+                                "显存专家槽位",
+                                &match (m.expert_slots, m.expert_total) {
+                                    (Some(s), Some(t)) if t > 0 => {
+                                        format!("{s} / {t} ({:.1}%)", s as f64 * 100.0 / t as f64)
+                                    }
+                                    (Some(s), _) => format!("{s}"),
+                                    _ => "-".to_owned(),
+                                },
+                            );
+                        });
+
+                        if !decode_series.is_empty() {
+                            ui.text("解码速率趋势（tok/s）").text_sm().muted();
+                            show_line_chart(
+                                ui,
+                                &decode_series,
+                                None,
+                                " t/s",
+                                pal.success,
+                                68.0,
+                            );
+                        }
+                    } else {
+                        ui.text("引擎未运行或尚未采集到 /metrics 数据。")
+                            .text_sm()
+                            .muted();
+                    }
                 });
 
-                let running = snap.phase.is_running();
-                let busy = snap.phase.is_transitioning();
-                let can_manage_proc = !is_direct_remote;
-                let can_start =
-                    can_manage_proc && !running && !busy && snap.basalt_config.error.is_none();
-                let can_stop = can_manage_proc && running && !busy;
-                let can_unload = snap.phase == EnginePhase::RunningLoaded;
-                let can_load = snap.phase == EnginePhase::RunningUnloaded;
+                fluent_card(ui, &pal).w_fill().p(20).gap(10).children(|ui| {
+                    ui.row().w_fill().items_center().gap(8).children(|ui| {
+                        card_header(ui, &pal, IconName::Layers, &tr("section-planner"));
+                        ui.spacer();
+                        if ui
+                            .button("重算")
+                            .small()
+                            .outline()
+                            .icon(IconName::Refresh)
+                            .clicked()
+                        {
+                            state.plan_cache_key = None;
+                        }
+                    });
 
-                ui.row().w_fill().flex_wrap().items_center().gap(10).children(|ui| {
-                    if ui
-                        .button(tr("btn-start"))
-                        .primary()
-                        .icon(IconName::Play)
-                        .loading(snap.phase == EnginePhase::Starting)
-                        .disabled(!can_start)
-                        .tooltip(if is_direct_remote {
-                            "直连远程 Basalt 不支持启停进程，请在远端开启 Basalt 助手服务后连接"
-                        } else {
-                            "按原生配置启动 Basalt 引擎"
-                        })
-                        .clicked()
-                    {
-                        action = OverviewAction::SendCommand(EngineCommand::Start);
-                    }
-                    if ui
-                        .button(tr("btn-stop"))
-                        .danger()
-                        .icon(IconName::Stop)
-                        .loading(snap.phase == EnginePhase::Stopping)
-                        .disabled(!can_stop)
-                        .tooltip(if is_direct_remote {
-                            "直连远程 Basalt 不支持停止进程，请在远端开启 Basalt 助手服务后连接"
-                        } else {
-                            "停止 Basalt 进程树"
-                        })
-                        .clicked()
-                    {
-                        action = OverviewAction::SendCommand(EngineCommand::Stop);
-                    }
-                    if ui
-                        .button(tr("btn-restart"))
-                        .outline()
-                        .icon(IconName::Refresh)
-                        .disabled(!can_stop)
-                        .clicked()
-                    {
-                        action = OverviewAction::SendCommand(EngineCommand::Restart);
-                    }
+                    match &state.cached_plan {
+                        Some(Ok(plan)) => {
+                            let tone = match plan.level {
+                                PlanLevel::Ok => Tone::Success,
+                                PlanLevel::Warn => Tone::Warning,
+                                PlanLevel::Fail => Tone::Danger,
+                            };
+                            ui.row().w_fill().flex_wrap().items_center().gap(8).children(|ui| {
+                                ui.badge(&plan.title).tone(tone);
+                                ui.text(format_args!(
+                                    "{} ({:.2} GiB · {} ctx · {})",
+                                    plan.model_name, plan.model_size_gib, plan.ctx, plan.kv_type
+                                ))
+                                .mono()
+                                .text_sm()
+                                .muted()
+                                .truncate();
+                            });
+                            ui.text(&plan.message).text_sm();
 
-                    ui.container(Style::default().w(1).h(20).mx(4).bg(pal.border));
+                            show_tier_bar(ui, &pal, &plan.gpu_tier, None);
+                            show_tier_bar(ui, &pal, &plan.ram_tier, Some(pal.tertiary));
+                            show_tier_bar(ui, &pal, &plan.disk_tier, Some(pal.warning));
 
-                    if ui
-                        .button(tr("btn-unload"))
-                        .outline()
-                        .icon(IconName::UploadLine)
-                        .loading(snap.phase == EnginePhase::Unloading)
-                        .disabled(!can_unload)
-                        .tooltip("释放模型占用的显存与内存，保留 Basalt 服务进程")
-                        .clicked()
-                    {
-                        action = OverviewAction::SendCommand(EngineCommand::UnloadModel);
-                    }
-                    if ui
-                        .button(tr("btn-load"))
-                        .primary()
-                        .icon(IconName::DownloadLine)
-                        .loading(snap.phase == EnginePhase::Loading)
-                        .disabled(!can_load)
-                        .tooltip("重新加载模型权重至显存/内存")
-                        .clicked()
-                    {
-                        action = OverviewAction::SendCommand(EngineCommand::LoadModel);
-                    }
-
-                    ui.spacer();
-
-                    if ui
-                        .button(tr("btn-web-console"))
-                        .ghost()
-                        .icon(IconName::ExternalLink)
-                        .disabled(!running)
-                        .clicked()
-                    {
-                        if let Err(err) = shell::open_url(&snap.api_base) {
-                            ui.toast(err);
+                            for tip in &plan.tips {
+                                ui.text(format_args!("· {tip}")).text_sm().muted();
+                            }
+                        }
+                        Some(Err(err)) => {
+                            ui.text(format_args!("无法计算占用预估：{err}"))
+                                .text_sm()
+                                .muted();
+                        }
+                        None => {
+                            let empty_msg = if is_remote_helper {
+                                "等待远程（软件模式）服务端返回占用预估（若远端为旧版本程序，同步升级后即可自动计算并显示）。"
+                            } else if is_direct_remote {
+                                "远程（API模式）下无法访问远端 .basalt 文件，请在远端启用助手服务以查看分层占用预估。"
+                            } else {
+                                "指向有效的原生 basalt_config.json 及本地 .basalt 模型后自动估算显存、内存与读盘占用。"
+                            };
+                            ui.text(empty_msg).text_sm().muted();
                         }
                     }
                 });
             });
 
-            // 第三排：实时硬件监测（六项折线图，宽窗三列/窄窗两列自适应）
+            // 第四排：MoE 专家分布图（大模块全宽展示）
+            fluent_card(ui, &pal).w_fill().p(20).gap(12).children(|ui| {
+                card_header(ui, &pal, IconName::Modules, &tr("section-expert-map"));
+                let empty_map = crate::telemetry::ExpertsMap::default();
+                let map_ref = snap
+                    .metrics
+                    .as_ref()
+                    .map(|m| &m.experts_map)
+                    .unwrap_or(&empty_map);
+                show_expert_heatmap(ui, map_ref, snap.phase.is_running());
+            });
+
+            // 第五排：负载心跳图（六项折线图，最后展示）
             ui.grid(200).gap(14).children(|ui| {
                 metric_chart_card(
                     ui,
@@ -672,161 +868,6 @@ pub fn show(
                     "%",
                     pal.error,
                 );
-            });
-
-            // 第四排：引擎侧指标 + MoE 专家分布图（响应式双列/单列等高）
-            ui.grid(300).items_stretch().gap(16).children(|ui| {
-                fluent_card(ui, &pal).w_fill().p(20).gap(12).children(|ui| {
-                    ui.row().w_fill().items_center().gap(8).children(|ui| {
-                        card_header(ui, &pal, IconName::Zap, &tr("section-engine-metrics"));
-                        ui.spacer();
-                        if let Some(m) = &snap.metrics
-                            && !m.state.is_empty()
-                        {
-                            ui.badge(format_args!("引擎态：{}", m.state));
-                        }
-                    });
-
-                    if let Some(m) = &snap.metrics {
-                        ui.row().w_fill().items_stretch().gap(10).children(|ui| {
-                            inset_stat_tile(ui, &pal, "解码速度", &format!("{:.1} tok/s", m.decode_tps));
-                            inset_stat_tile(ui, &pal, "预填充速度", &format!("{:.1} tok/s", m.prefill_tps));
-                        });
-                        ui.row().w_fill().items_stretch().gap(10).children(|ui| {
-                            inset_stat_tile(
-                                ui,
-                                &pal,
-                                "草稿命中率",
-                                &m.draft_hit_pct()
-                                    .map(|p| format!("{p:.1}% ({}/{})", m.draft_ok, m.draft_total))
-                                    .unwrap_or_else(|| "-".to_owned()),
-                            );
-                            inset_stat_tile(
-                                ui,
-                                &pal,
-                                "前缀缓存 / 首字延迟",
-                                &format!(
-                                    "{:.1}% · {}",
-                                    m.prefix_hit_pct,
-                                    m.ttft_s
-                                        .map(|v| format!("{v:.2}s"))
-                                        .unwrap_or_else(|| "-".to_owned())
-                                ),
-                            );
-                        });
-                        ui.row().w_fill().items_stretch().gap(10).children(|ui| {
-                            inset_stat_tile(
-                                ui,
-                                &pal,
-                                "当前槽位 / 请求累计",
-                                &format!(
-                                    "运行 {} 排队 {} · {} 次",
-                                    m.running, m.waiting, m.requests_total
-                                ),
-                            );
-                            inset_stat_tile(
-                                ui,
-                                &pal,
-                                "显存专家槽位",
-                                &match (m.expert_slots, m.expert_total) {
-                                    (Some(s), Some(t)) if t > 0 => {
-                                        format!("{s} / {t} ({:.1}%)", s as f64 * 100.0 / t as f64)
-                                    }
-                                    (Some(s), _) => format!("{s}"),
-                                    _ => "-".to_owned(),
-                                },
-                            );
-                        });
-
-                        if !decode_series.is_empty() {
-                            ui.text("解码速率趋势（tok/s）").text_sm().muted();
-                            show_line_chart(
-                                ui,
-                                &decode_series,
-                                None,
-                                " t/s",
-                                pal.success,
-                                68.0,
-                            );
-                        }
-                    } else {
-                        ui.text("引擎未运行或尚未采集到 /metrics 数据。")
-                            .text_sm()
-                            .muted();
-                    }
-                });
-
-                fluent_card(ui, &pal).w_fill().p(20).gap(12).children(|ui| {
-                    card_header(ui, &pal, IconName::Modules, &tr("section-expert-map"));
-                    let empty_map = crate::telemetry::ExpertsMap::default();
-                    let map_ref = snap
-                        .metrics
-                        .as_ref()
-                        .map(|m| &m.experts_map)
-                        .unwrap_or(&empty_map);
-                    show_expert_heatmap(ui, map_ref, snap.phase.is_running());
-                });
-            });
-
-            // 第五排：占用预估（全宽展示）
-            fluent_card(ui, &pal).w_fill().p(20).gap(12).children(|ui| {
-                ui.row().w_fill().items_center().gap(8).children(|ui| {
-                    card_header(ui, &pal, IconName::Layers, &tr("section-planner"));
-                    ui.spacer();
-                    if ui
-                        .button("重算")
-                        .small()
-                        .outline()
-                        .icon(IconName::Refresh)
-                        .clicked()
-                    {
-                        state.plan_cache_key = None;
-                    }
-                });
-
-                match &state.cached_plan {
-                    Some(Ok(plan)) => {
-                        let tone = match plan.level {
-                            PlanLevel::Ok => Tone::Success,
-                            PlanLevel::Warn => Tone::Warning,
-                            PlanLevel::Fail => Tone::Danger,
-                        };
-                        ui.row().w_fill().items_center().gap(8).children(|ui| {
-                            ui.badge(&plan.title).tone(tone);
-                            ui.text(format_args!(
-                                "{} ({:.2} GiB · {} ctx · {})",
-                                plan.model_name, plan.model_size_gib, plan.ctx, plan.kv_type
-                            ))
-                            .mono()
-                            .text_sm()
-                            .muted();
-                        });
-                        ui.text(&plan.message).text_sm();
-
-                        show_tier_bar(ui, &pal, &plan.gpu_tier, None);
-                        show_tier_bar(ui, &pal, &plan.ram_tier, Some(pal.tertiary));
-                        show_tier_bar(ui, &pal, &plan.disk_tier, Some(pal.warning));
-
-                        for tip in &plan.tips {
-                            ui.text(format_args!("· {tip}")).text_sm().muted();
-                        }
-                    }
-                    Some(Err(err)) => {
-                        ui.text(format_args!("无法计算占用预估：{err}"))
-                            .text_sm()
-                            .muted();
-                    }
-                    None => {
-                        let empty_msg = if is_remote_helper {
-                            "等待远程（软件模式）服务端返回占用预估（若远端为旧版本程序，同步升级后即可自动计算并显示）。"
-                        } else if is_direct_remote {
-                            "远程（API模式）下无法访问远端 .basalt 文件，请在远端启用助手服务以查看分层占用预估。"
-                        } else {
-                            "指向有效的原生 basalt_config.json 及本地 .basalt 模型后自动估算显存、内存与读盘占用。"
-                        };
-                        ui.text(empty_msg).text_sm().muted();
-                    }
-                }
             });
         });
     });
