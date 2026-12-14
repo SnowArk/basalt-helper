@@ -48,7 +48,6 @@ pub struct AppConfig {
     pub model_dirs: Vec<String>,
     pub cuda_dir: String,
     pub ffmpeg_dir: String,
-    pub auto_inject_runtime_path: bool,
     // 远程助手客户端（C/S 互连）配置
     pub remote_helper_url: String,
     pub remote_username: String,
@@ -85,7 +84,6 @@ impl Default for AppConfig {
             model_dirs: Vec::new(),
             cuda_dir: String::new(),
             ffmpeg_dir: String::new(),
-            auto_inject_runtime_path: true,
             remote_helper_url: String::new(),
             remote_username: "admin".to_owned(),
             remote_password: String::new(),

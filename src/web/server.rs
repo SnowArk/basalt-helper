@@ -645,9 +645,6 @@ fn handle_request(
             if let Some(ff) = body.get("ffmpeg_dir").and_then(Value::as_str) {
                 next_cfg.ffmpeg_dir = ff.trim().to_owned();
             }
-            if let Some(inject) = body.get("auto_inject").and_then(Value::as_bool) {
-                next_cfg.auto_inject_runtime_path = inject;
-            }
             if let Err(err) = next_cfg.save() {
                 respond_json(req, 500, &json!({ "error": err }));
                 return;

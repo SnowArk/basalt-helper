@@ -648,33 +648,29 @@ fn handle_start(
     wake_ui(waker_slot);
 
     let runtime_report = crate::engine::runtime::inspect_runtimes(&cfg);
-    let extra_bins = if cfg.auto_inject_runtime_path {
-        if !runtime_report.cuda.ready {
-            logs.push(
-                LogLevel::Warn,
-                "未检测到 CUDA 13 运行库（如 cublasLt64_13.dll），可在「运行环境」页配置或下载",
-            );
-        } else {
-            logs.push(
-                LogLevel::Info,
-                format!("已注入 CUDA 运行库路径：{}", runtime_report.cuda.resolved_bin_dir),
-            );
-        }
-        if !runtime_report.ffmpeg.ready {
-            logs.push(
-                LogLevel::Warn,
-                "未检测到 FFmpeg 共享运行库（avcodec/avformat/avutil），可在「运行环境」页配置或下载",
-            );
-        } else {
-            logs.push(
-                LogLevel::Info,
-                format!("已注入 FFmpeg 运行库路径：{}", runtime_report.ffmpeg.resolved_bin_dir),
-            );
-        }
-        crate::engine::runtime::collect_bin_dirs(&runtime_report)
+    if !runtime_report.cuda.ready {
+        logs.push(
+            LogLevel::Warn,
+            "未检测到 CUDA 13 运行库（如 cublasLt64_13.dll），可在「运行环境」页配置或下载",
+        );
     } else {
-        Vec::new()
-    };
+        logs.push(
+            LogLevel::Info,
+            format!("已注入 CUDA 运行库路径：{}", runtime_report.cuda.resolved_bin_dir),
+        );
+    }
+    if !runtime_report.ffmpeg.ready {
+        logs.push(
+            LogLevel::Warn,
+            "未检测到 FFmpeg 共享运行库（avcodec/avformat/avutil），可在「运行环境」页配置或下载",
+        );
+    } else {
+        logs.push(
+            LogLevel::Info,
+            format!("已注入 FFmpeg 运行库路径：{}", runtime_report.ffmpeg.resolved_bin_dir),
+        );
+    }
+    let extra_bins = crate::engine::runtime::collect_bin_dirs(&runtime_report);
 
     let spawned = match spawn_basalt(
         &exe,

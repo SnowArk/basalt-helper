@@ -10,9 +10,7 @@ use crate::engine::runtime::{
 use crate::i18n::tr;
 use crate::platform::shell;
 use crate::remote::RemoteHelperClient;
-use crate::ui::theme::{
-    FluentPalette, card_header, fluent_card, fluent_switch_desc, status_pill,
-};
+use crate::ui::theme::{FluentPalette, card_header, fluent_card, status_pill};
 
 #[derive(Default)]
 pub struct RuntimePageState {
@@ -20,7 +18,6 @@ pub struct RuntimePageState {
     pub report: RuntimeReport,
     pub cuda_draft: String,
     pub ffmpeg_draft: String,
-    pub auto_inject_draft: bool,
     pub dirty: bool,
     pub feedback: Option<(bool, String)>,
     pub remote_loaded: bool,
@@ -34,7 +31,6 @@ impl RuntimePageState {
         if !self.dirty {
             self.cuda_draft = cfg.cuda_dir.clone();
             self.ffmpeg_draft = cfg.ffmpeg_dir.clone();
-            self.auto_inject_draft = cfg.auto_inject_runtime_path;
         }
         self.initialized = true;
     }
@@ -42,7 +38,6 @@ impl RuntimePageState {
     fn apply_remote(&mut self, rep: RuntimeReport) {
         self.cuda_draft = rep.cuda_dir.clone();
         self.ffmpeg_draft = rep.ffmpeg_dir.clone();
-        self.auto_inject_draft = rep.auto_inject;
         self.report = rep;
         self.dirty = false;
         self.remote_loaded = true;
@@ -54,7 +49,6 @@ pub enum RuntimePageAction {
     SaveRuntimeSettings {
         cuda_dir: String,
         ffmpeg_dir: String,
-        auto_inject: bool,
     },
 }
 
@@ -169,9 +163,8 @@ pub fn show(
                 {
                     let cuda_dir = state.cuda_draft.trim().to_owned();
                     let ffmpeg_dir = state.ffmpeg_draft.trim().to_owned();
-                    let auto_inject = state.auto_inject_draft;
                     if let Some(rc) = remote_client {
-                        trigger_remote_save(state, rc, cuda_dir, ffmpeg_dir, auto_inject, ui.waker());
+                        trigger_remote_save(state, rc, cuda_dir, ffmpeg_dir, ui.waker());
                         state.feedback = Some((true, "正在同步运行环境设置到远端...".to_owned()));
                     } else {
                         state.dirty = false;
@@ -179,7 +172,6 @@ pub fn show(
                         action = RuntimePageAction::SaveRuntimeSettings {
                             cuda_dir,
                             ffmpeg_dir,
-                            auto_inject,
                         };
                     }
                 }
@@ -192,21 +184,6 @@ pub fn show(
                     ui.alert(msg).title("操作失败").danger();
                 }
             }
-
-            // 注入策略卡片
-            fluent_card(ui, &pal).w_fill().p(20).gap(10).children(|ui| {
-                card_header(ui, &pal, IconName::Zap, "启动环境变量注入");
-                if fluent_switch_desc(
-                    ui,
-                    &mut state.auto_inject_draft,
-                    "启动 Basalt 时自动注入 CUDA 与 FFmpeg 至子进程 PATH",
-                    "默认开启。指定目录或自动探测到运行库后，会在拉起 basalt.exe 前将对应 DLL 目录前置写入 PATH。",
-                )
-                .changed()
-                {
-                    state.dirty = true;
-                }
-            });
 
             // 模块 1：CUDA 管理模块
             render_runtime_card(
@@ -438,13 +415,12 @@ fn trigger_remote_save(
     rc: &RemoteHelperClient,
     cuda_dir: String,
     ffmpeg_dir: String,
-    auto_inject: bool,
     waker: cpui::Waker,
 ) {
     let client = rc.clone();
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(client.save_runtimes(&cuda_dir, &ffmpeg_dir, auto_inject));
+        let _ = tx.send(client.save_runtimes(&cuda_dir, &ffmpeg_dir));
         waker.wake();
     });
     state.remote_loading = true;

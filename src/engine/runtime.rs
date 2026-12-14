@@ -26,7 +26,6 @@ pub struct RuntimeProbe {
 pub struct RuntimeReport {
     pub cuda_dir: String,
     pub ffmpeg_dir: String,
-    pub auto_inject: bool,
     pub cuda: RuntimeProbe,
     pub ffmpeg: RuntimeProbe,
 }
@@ -44,7 +43,6 @@ pub fn inspect_runtimes(cfg: &AppConfig) -> RuntimeReport {
     RuntimeReport {
         cuda_dir: cfg.cuda_dir.clone(),
         ffmpeg_dir: cfg.ffmpeg_dir.clone(),
-        auto_inject: cfg.auto_inject_runtime_path,
         cuda,
         ffmpeg,
     }
@@ -66,9 +64,6 @@ pub fn collect_bin_dirs(report: &RuntimeReport) -> Vec<PathBuf> {
 
 #[cfg(test)]
 pub fn extra_runtime_bin_dirs(cfg: &AppConfig) -> Vec<PathBuf> {
-    if !cfg.auto_inject_runtime_path {
-        return Vec::new();
-    }
     collect_bin_dirs(&inspect_runtimes(cfg))
 }
 
@@ -454,7 +449,6 @@ mod tests {
 
         let cfg = AppConfig {
             config_path: root.join("basalt_config.json").display().to_string(),
-            auto_inject_runtime_path: true,
             ..AppConfig::default()
         };
         let report = inspect_runtimes(&cfg);
