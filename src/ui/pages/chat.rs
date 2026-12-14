@@ -1,6 +1,6 @@
 use std::sync::atomic::Ordering;
 
-use cpui::{IconName, Sizing, Style, Tone, Ui};
+use cpui::{IconName, Style, Tone, Ui};
 
 use crate::engine::chat::{
     ActiveChatStream, ChatMessage, ChatRequestParams, ChatStreamEvent, TurnMetrics,
@@ -152,9 +152,9 @@ pub fn show(
         .unwrap_or_else(|| "model".to_owned());
 
     ui.column().fill().p(24).gap(16).children(|ui| {
-        // 顶部标题与会话统计
+        // 顶部标题与状态徽章
         let (turns, prompt_sum, comp_sum, avg_ttft, avg_tps, draft_pct) = state.session_summary();
-        ui.row().w_fill().items_center().gap(10).children(|ui| {
+        ui.row().w_fill().flex_wrap().items_center().gap(10).children(|ui| {
             ui.title(tr("nav-chat"));
             status_pill(
                 ui,
@@ -193,17 +193,6 @@ pub fn show(
                 );
             }
             ui.spacer();
-            if turns > 0 {
-                let draft_str = draft_pct
-                    .map(|p| format!(" · 草稿 {p:.1}%"))
-                    .unwrap_or_default();
-                ui.text(format_args!(
-                    "会话: {turns} 轮 · 输入 {prompt_sum} / 输出 {comp_sum} tok · 首字 {avg_ttft:.2}s · {avg_tps:.1} tok/s{draft_str}"
-                ))
-                .mono()
-                .text_sm()
-                .muted();
-            }
             if ui
                 .button("清空对话")
                 .small()
@@ -216,22 +205,35 @@ pub fn show(
                 state.last_error = None;
             }
         });
+        if turns > 0 {
+            let draft_str = draft_pct
+                .map(|p| format!(" · 草稿 {p:.1}%"))
+                .unwrap_or_default();
+            ui.text(format_args!(
+                "会话累计：{turns} 轮 · 输入 {prompt_sum} / 输出 {comp_sum} tok · 首字 {avg_ttft:.2}s · {avg_tps:.1} tok/s{draft_str}"
+            ))
+            .mono()
+            .text_sm()
+            .muted()
+            .truncate();
+        }
 
-        // 参数调节栏（温度 / 最大输出 / 思考档位）
+        // 参数调节栏（标签置于控件上方，避免右侧日志展开时标签竖排折行）
         fluent_card(ui, &pal).w_fill().p(14).children(|ui| {
-            ui.row().w_fill().items_center().gap(16).children(|ui| {
-                ui.row().items_center().gap(8).children(|ui| {
-                    ui.text("温度").text_sm().muted();
+            ui.row().w_fill().flex_wrap().items_end().gap(16).children(|ui| {
+                ui.column().gap(6).children(|ui| {
+                    ui.row().items_center().gap(8).children(|ui| {
+                        ui.text("温度").text_sm().muted();
+                        ui.text(format_args!("{:.2}", state.temperature))
+                            .mono()
+                            .text_sm();
+                    });
                     ui.slider(&mut state.temperature, 0.0..=2.0)
-                        .w(120)
+                        .w(140)
                         .disabled(streaming);
-                    ui.text(format_args!("{:.2}", state.temperature))
-                        .mono()
-                        .text_sm()
-                        .w(Sizing::Fixed(38.0));
                 });
 
-                ui.row().items_center().gap(8).children(|ui| {
+                ui.column().gap(6).children(|ui| {
                     ui.text("最大输出").text_sm().muted();
                     ui.number_input(&mut state.max_tokens, 16..=32768)
                         .small()
@@ -239,7 +241,7 @@ pub fn show(
                         .disabled(streaming);
                 });
 
-                ui.row().items_center().gap(8).children(|ui| {
+                ui.column().gap(6).children(|ui| {
                     ui.text("思考档位").text_sm().muted();
                     let efforts = [
                         ("none".to_owned(), "关闭 (none)"),

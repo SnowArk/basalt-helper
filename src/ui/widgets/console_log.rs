@@ -48,13 +48,14 @@ pub fn show_panel(
 
     ui.container(
         Style::column()
-            .w(320)
+            .w(300)
             .h_fill()
             .bg(pal.card_low)
             .border(1.0, pal.border)
             .rounded_tl(12)
             .p(14)
-            .gap(10),
+            .gap(10)
+            .layout_priority(2.0),
     )
     .children(|ui| {
         // 顶部标题与快捷按钮

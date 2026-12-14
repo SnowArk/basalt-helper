@@ -336,7 +336,7 @@ impl App for BasaltApp {
             // 左侧 Fluent 导航栏
             ui.container(
                 Style::column()
-                    .w(224)
+                    .w(204)
                     .h_fill()
                     .bg(theme.background)
                     .p(14)
@@ -498,11 +498,16 @@ impl App for BasaltApp {
                                 .py(4)
                                 .bg(mode_bg)
                                 .border(1.0, mode_bd)
-                                .rounded(9999),
+                                .rounded(9999)
+                                .layout_priority(2.0),
                         )
                         .children(|ui| {
                             ui.icon(mode_icon).size(13).text_color(mode_fg);
-                            ui.text(mode_label).text_sm().font_medium().text_color(mode_fg);
+                            ui.text(mode_label)
+                                .text_sm()
+                                .font_medium()
+                                .text_color(mode_fg)
+                                .truncate();
                         });
 
                         if mode != ConnectionMode::Local {
@@ -538,7 +543,8 @@ impl App for BasaltApp {
                                     .py(4)
                                     .bg(conn_bg)
                                     .border(1.0, conn_bd)
-                                    .rounded(9999),
+                                    .rounded(9999)
+                                    .layout_priority(2.0),
                             )
                             .children(|ui| {
                                 ui.container(
@@ -547,7 +553,8 @@ impl App for BasaltApp {
                                 ui.text(conn_label)
                                     .text_sm()
                                     .font_medium()
-                                    .text_color(conn_fg);
+                                    .text_color(conn_fg)
+                                    .truncate();
                             });
                         }
 
@@ -559,14 +566,16 @@ impl App for BasaltApp {
                                 .py(4)
                                 .bg(pal.card)
                                 .border(1.0, pal.border)
-                                .rounded(6),
+                                .rounded(6)
+                                .layout_priority(-1.0),
                         )
                         .children(|ui| {
                             ui.text(format_args!("当前模型: {active_model}"))
                                 .mono()
-                                .text_sm();
+                                .text_sm()
+                                .truncate();
                             ui.container(Style::default().w(1).h(12).bg(pal.border));
-                            ui.text(&snap.api_base).mono().text_sm().muted();
+                            ui.text(&snap.api_base).mono().text_sm().muted().truncate();
                         });
 
                         ui.spacer();

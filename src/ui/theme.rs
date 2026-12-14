@@ -170,7 +170,11 @@ pub fn status_pill(
         if let Some(dot) = dot_color {
             ui.container(Style::default().w(7).h(7).bg(dot).rounded(9999));
         }
-        ui.text(text).text_sm().font_medium().text_color(fg);
+        ui.text(text)
+            .text_sm()
+            .font_medium()
+            .text_color(fg)
+            .truncate();
     });
 }
 

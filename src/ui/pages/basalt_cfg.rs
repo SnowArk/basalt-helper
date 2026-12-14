@@ -138,6 +138,7 @@ pub fn show(
         // 标题与状态栏
         ui.row()
             .w_fill()
+            .flex_wrap()
             .items_center()
             .gap(10)
             .children(|ui| {
@@ -174,10 +175,18 @@ pub fn show(
                 ui.spacer();
                 if is_remote_helper {
                     if !state.remote_path_display.is_empty() {
-                        ui.text(&state.remote_path_display).mono().text_sm().muted();
+                        ui.text(&state.remote_path_display)
+                            .mono()
+                            .text_sm()
+                            .muted()
+                            .truncate();
                     }
                 } else if let Some(p) = &snap.basalt_config.path {
-                    ui.text(p.display().to_string()).mono().text_sm().muted();
+                    ui.text(p.display().to_string())
+                        .mono()
+                        .text_sm()
+                        .muted()
+                        .truncate();
                 }
             });
 
@@ -213,6 +222,7 @@ pub fn show(
         // 工具栏
         ui.row()
             .w_fill()
+            .flex_wrap()
             .items_center()
             .gap(8)
             .children(|ui| {

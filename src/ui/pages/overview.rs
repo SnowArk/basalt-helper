@@ -88,10 +88,10 @@ pub fn show(
         .or_else(|| cfg_model.map(|m| m.display_name()))
         .unwrap_or_else(|| "未配置".to_owned());
 
-    ui.scroll().fill().children(|ui| {
+    ui.scroll().both_axes().fill().children(|ui| {
         ui.column().w_fill().p(24).gap(20).children(|ui| {
             // 页面标题与状态摘要
-            ui.row().w_fill().items_center().gap(10).children(|ui| {
+            ui.row().w_fill().flex_wrap().items_center().gap(10).children(|ui| {
                 ui.title(tr("nav-overview"));
                 let (dot, bg, fg, bd) = phase_pill_colors(snap.phase, &pal, &theme);
                 status_pill(ui, Some(dot), &snap.phase.label(), bg, fg, bd);
@@ -378,7 +378,7 @@ pub fn show(
 
             // 第二排：模型接口与控制
             fluent_card(ui, &pal).w_fill().p(20).gap(14).children(|ui| {
-                ui.row().w_fill().items_center().gap(10).children(|ui| {
+                ui.row().w_fill().flex_wrap().items_center().gap(10).children(|ui| {
                     card_header(ui, &pal, IconName::Terminal, &tr("section-api-control"));
                     ui.spacer();
                     ui.container(
@@ -396,7 +396,8 @@ pub fn show(
                         ui.text(&snap.api_base)
                             .mono()
                             .text_sm()
-                            .text_color(pal.primary);
+                            .text_color(pal.primary)
+                            .truncate();
                         if ui
                             .button(tr("btn-copy"))
                             .small()
@@ -439,7 +440,7 @@ pub fn show(
                 let can_unload = snap.phase == EnginePhase::RunningLoaded;
                 let can_load = snap.phase == EnginePhase::RunningUnloaded;
 
-                ui.row().w_fill().items_center().gap(10).children(|ui| {
+                ui.row().w_fill().flex_wrap().items_center().gap(10).children(|ui| {
                     if ui
                         .button(tr("btn-start"))
                         .primary()

@@ -78,9 +78,9 @@ pub fn show(
         *dirty = true;
     }
 
-    ui.scroll().fill().children(|ui| {
+    ui.scroll().both_axes().fill().children(|ui| {
         ui.column().w_fill().p(24).gap(20).children(|ui| {
-            ui.row().w_fill().items_center().gap(10).children(|ui| {
+            ui.row().w_fill().flex_wrap().items_center().gap(10).children(|ui| {
                 ui.title(tr("nav-settings"));
                 if *dirty {
                     status_pill(

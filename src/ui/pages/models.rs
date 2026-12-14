@@ -138,10 +138,10 @@ pub fn show(
             .unwrap_or_default()
     };
 
-    ui.scroll().fill().children(|ui| {
+    ui.scroll().both_axes().fill().children(|ui| {
         ui.column().w_fill().p(24).gap(20).children(|ui| {
             // 顶部栏
-            ui.row().w_fill().items_center().gap(10).children(|ui| {
+            ui.row().w_fill().flex_wrap().items_center().gap(10).children(|ui| {
                 ui.title(tr("nav-models"));
                 status_pill(
                     ui,
@@ -196,7 +196,7 @@ pub fn show(
             // 扫描目录管理卡片（仅本机模式展示目录编辑）
             if !is_remote_helper {
                 fluent_card(ui, &pal).w_fill().p(20).gap(12).children(|ui| {
-                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                ui.row().w_fill().flex_wrap().items_center().gap(8).children(|ui| {
                     card_header(ui, &pal, IconName::FolderOpen, "模型扫描目录");
                     ui.text("仅登记本地路径，不执行联网下载")
                         .text_sm()
@@ -285,55 +285,9 @@ pub fn show(
                         && same_path(Path::new(&active_model_path), &m.path);
                     ui.key(m.path.display().to_string(), |ui| {
                         fluent_card(ui, &pal).w_fill().p(20).gap(10).children(|ui| {
+                            // 第一行：模型名称与右侧操作按钮
                             ui.row().w_fill().items_center().gap(8).children(|ui| {
-                                ui.heading(&m.name);
-                                if is_current {
-                                    status_pill(
-                                        ui,
-                                        None,
-                                        "当前配置模型",
-                                        pal.success_container,
-                                        pal.on_success_container,
-                                        pal.success,
-                                    );
-                                }
-                                if m.valid {
-                                    status_pill(
-                                        ui,
-                                        None,
-                                        &format!("{:.2} GiB", m.size_gib),
-                                        pal.card_high,
-                                        theme.foreground,
-                                        pal.border,
-                                    );
-                                    if !m.expert_format.is_empty() {
-                                        status_pill(
-                                            ui,
-                                            None,
-                                            &m.expert_format,
-                                            pal.primary_container,
-                                            pal.on_primary_container,
-                                            pal.primary,
-                                        );
-                                    }
-                                    if m.experts > 0 {
-                                        ui.text(format_args!(
-                                            "{} 层 · {} 专家",
-                                            m.layers, m.experts
-                                        ))
-                                        .text_sm()
-                                        .muted();
-                                    }
-                                } else {
-                                    status_pill(
-                                        ui,
-                                        None,
-                                        "校验未通过",
-                                        pal.error_container,
-                                        pal.on_error_container,
-                                        pal.error,
-                                    );
-                                }
+                                ui.heading(&m.name).truncate();
                                 ui.spacer();
 
                                 if m.valid && !is_current {
@@ -395,10 +349,64 @@ pub fn show(
                                 }
                             });
 
+                            // 第二行：状态、体积、格式与层数元数据标签
+                            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                                if is_current {
+                                    status_pill(
+                                        ui,
+                                        None,
+                                        "当前配置模型",
+                                        pal.success_container,
+                                        pal.on_success_container,
+                                        pal.success,
+                                    );
+                                }
+                                if m.valid {
+                                    status_pill(
+                                        ui,
+                                        None,
+                                        &format!("{:.2} GiB", m.size_gib),
+                                        pal.card_high,
+                                        theme.foreground,
+                                        pal.border,
+                                    );
+                                    if !m.expert_format.is_empty() {
+                                        status_pill(
+                                            ui,
+                                            None,
+                                            &m.expert_format,
+                                            pal.primary_container,
+                                            pal.on_primary_container,
+                                            pal.primary,
+                                        );
+                                    }
+                                    if m.experts > 0 {
+                                        ui.text(format_args!(
+                                            "{} 层 · {} 专家",
+                                            m.layers, m.experts
+                                        ))
+                                        .text_sm()
+                                        .muted()
+                                        .truncate();
+                                    }
+                                } else {
+                                    status_pill(
+                                        ui,
+                                        None,
+                                        "校验未通过",
+                                        pal.error_container,
+                                        pal.on_error_container,
+                                        pal.error,
+                                    );
+                                }
+                            });
+
+                            // 第三行：文件路径与异常说明
                             ui.text(m.path.display().to_string())
                                 .mono()
                                 .text_sm()
-                                .muted();
+                                .muted()
+                                .truncate();
                             if !m.error.is_empty() {
                                 let danger = ui.theme().danger;
                                 ui.text(&m.error).text_sm().text_color(danger);
