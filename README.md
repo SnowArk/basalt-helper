@@ -2,6 +2,8 @@
 
 使用 **Rust + CPUI（0.3.0）** 编写的原生 Windows 轻量级 [Basalt](https://github.com/jesdga95/basalt) 推理引擎管理工具，单文件免安装，界面遵循 Windows 11 WinUI 3 / Fluent 2 深浅色设计规范。
 
+![Basalt Helper 界面预览](docs/preview.png)
+
 ## 核心特性
 
 - **单文件、低占用、原生桌面体验**：发布产物仅单个 `.exe`（无 Python 运行时与浏览器内核套壳），内嵌多分辨率应用图标；关闭主窗口可按配置最小化至系统托盘并释放界面渲染缓冲。
