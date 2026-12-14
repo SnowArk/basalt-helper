@@ -4,7 +4,7 @@ use cpui::{Color, IconName, Style, Tone, Ui};
 use crate::config::basalt_config::FileStamp;
 use crate::config::{AppConfig, ConnectionMode};
 use crate::engine::process::is_remote_api_base;
-use crate::engine::{EngineCommand, EnginePhase, ServiceSnapshot};
+use crate::engine::{EngineCommand, EnginePhase, RemoteConnState, ServiceSnapshot};
 use crate::i18n::tr;
 use crate::model::planner::{MemoryPlan, PlanLevel, TierPlan, build_plan_for_config};
 use crate::platform::shell;
@@ -144,7 +144,20 @@ pub fn show(
             }
 
             if let Some(err) = &snap.last_error {
-                ui.alert(err).title("操作失败").danger();
+                if (is_remote_helper || is_direct_remote)
+                    && snap.remote_conn == RemoteConnState::Disconnected
+                {
+                    ui.column().w_fill().gap(8).children(|ui| {
+                        ui.alert(err).title("远程主机未连接").warning();
+                        ui.row().gap(10).children(|ui| {
+                            if ui.button("检查连接设置").outline().clicked() {
+                                action = OverviewAction::OpenSettingsPage;
+                            }
+                        });
+                    });
+                } else {
+                    ui.alert(err).title("操作失败").danger();
+                }
             }
 
             if let Some(note) = &snap.last_release_note {

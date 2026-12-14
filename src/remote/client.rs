@@ -88,8 +88,27 @@ impl RemoteHelperClient {
                 let msg = extract_err(&body).unwrap_or_else(|| format!("HTTP {code}"));
                 Err(format!("远程登录失败：{msg}"))
             }
-            Err(ureq::Error::Transport(err)) => Err(format!("连接远程助手失败：{err}")),
+            Err(ureq::Error::Transport(err)) => Err(self.format_transport_error(&err)),
         }
+    }
+
+    fn host_label(&self) -> String {
+        let no_scheme = self
+            .base_url
+            .split_once("://")
+            .map(|(_, rest)| rest)
+            .unwrap_or(self.base_url.as_str());
+        no_scheme
+            .split('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("远程主机")
+            .to_owned()
+    }
+
+    fn format_transport_error(&self, err: &ureq::Transport) -> String {
+        let host = self.host_label();
+        format_remote_transport_msg(&host, err.kind(), &err.to_string())
     }
 
     fn request_json<T: DeserializeOwned>(
@@ -156,7 +175,7 @@ impl RemoteHelperClient {
                     return Err(format!("远程接口 {path} 失败：{msg}"));
                 }
                 Err(ureq::Error::Transport(err)) => {
-                    return Err(format!("连接远程助手失败：{err}"));
+                    return Err(self.format_transport_error(&err));
                 }
             }
         }
@@ -307,6 +326,44 @@ fn extract_err(body: &str) -> Option<String> {
     val.get("error").and_then(Value::as_str).map(str::to_owned)
 }
 
+fn format_remote_transport_msg(host: &str, kind: ureq::ErrorKind, raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if raw.contains("10054")
+        || raw.contains("10053")
+        || raw.contains("强迫关闭")
+        || raw.contains("中止了")
+        || lower.contains("connection reset")
+        || lower.contains("forcibly closed")
+        || lower.contains("connection aborted")
+        || lower.contains("unexpected eof")
+    {
+        return format!("远程主机（{host}）已断开连接，可能已关闭或重启，正在等待恢复");
+    }
+    if raw.contains("10060")
+        || raw.contains("没有正确答复")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+    {
+        return format!("连接远程主机（{host}）超时，请检查主机是否在线或网络状态");
+    }
+    if raw.contains("10061")
+        || raw.contains("积极拒绝")
+        || lower.contains("connection refused")
+        || kind == ureq::ErrorKind::ConnectionFailed
+    {
+        return format!("无法连接到远程主机（{host}），服务端可能已关闭或尚未启动");
+    }
+    match kind {
+        ureq::ErrorKind::Dns => {
+            format!("无法解析远程主机地址（{host}），请检查主机名或组网连接")
+        }
+        ureq::ErrorKind::InvalidUrl | ureq::ErrorKind::UnknownScheme => {
+            "远程助手服务地址格式无效，请在「设置」页检查".to_owned()
+        }
+        _ => format!("暂时无法连接到远程主机（{host}），请确认服务端状态与网络连接"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,5 +428,32 @@ mod tests {
         if let Some(dir) = log_path.parent() {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    #[test]
+    fn formats_friendly_remote_disconnect_messages() {
+        let reset = format_remote_transport_msg(
+            "snowark-pc:9876",
+            ureq::ErrorKind::Io,
+            "Network Error: 远程主机强迫关闭了一个现有的连接。(os error 10054)",
+        );
+        assert!(reset.contains("snowark-pc:9876"));
+        assert!(reset.contains("可能已关闭或重启"));
+        assert!(!reset.contains("10054"));
+
+        let refused = format_remote_transport_msg(
+            "192.168.1.10:9876",
+            ureq::ErrorKind::ConnectionFailed,
+            "connection refused (os error 10061)",
+        );
+        assert!(refused.contains("192.168.1.10:9876"));
+        assert!(refused.contains("尚未启动"));
+
+        let timed_out = format_remote_transport_msg(
+            "snowark-pc:9876",
+            ureq::ErrorKind::Io,
+            "timed out reading response",
+        );
+        assert!(timed_out.contains("超时"));
     }
 }
