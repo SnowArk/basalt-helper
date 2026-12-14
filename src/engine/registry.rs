@@ -316,6 +316,13 @@ enum ExeProbeResult {
 fn probe_exe_version(exe: &Path) -> ExeProbeResult {
     let mut cmd = Command::new(exe);
     cmd.arg("--version");
+    let path_env = crate::engine::process::build_engine_path_env(
+        exe,
+        exe.parent().unwrap_or(exe),
+    );
+    if !path_env.is_empty() {
+        cmd.env("PATH", &path_env);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

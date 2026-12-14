@@ -691,7 +691,10 @@ fn handle_start(
                 .and_then(|mut g| g.as_mut().and_then(|c| c.try_wait().ok().flatten()))
                 .and_then(|s| s.code());
             let msg = if exit_code == Some(-1073741515_i32) {
-                "Basalt 启动失败（错误码 0xC0000135）：缺少 CUDA 等系统运行库 DLL（如 cublasLt64_13.dll），请确认本机已安装对应 CUDA Toolkit 并将其 bin 目录加入 PATH".to_owned()
+                format!(
+                    "Basalt 启动失败（{}，错误码 0xC0000135）：缺少 CUDA 13 等运行库 DLL（如 cublasLt64_13.dll）。请注意 GitHub 官方包默认不含 CUDA 运行库；若已有附带 DLL 的完整运行目录，请在「设置」或「引擎管理」中改指该目录下的 bin\\basalt.exe。",
+                    exe.display()
+                )
             } else {
                 format!("Basalt 进程（PID {pid}）在启动阶段提前退出，请查看日志")
             };

@@ -70,9 +70,14 @@ pub fn spawn_basalt(
     }
 
     let mut cmd = Command::new(exe_path);
+    let effective_python = resolve_python_exe(exe_path, config_path, work_dir, python_path);
     cmd.arg("serve").arg("--config").arg(config_path);
-    if !python_path.trim().is_empty() {
-        cmd.arg("--python").arg(python_path.trim());
+    if let Some(py) = &effective_python {
+        cmd.arg("--python").arg(py);
+    }
+    let child_path = build_engine_path_env(exe_path, work_dir);
+    if !child_path.is_empty() {
+        cmd.env("PATH", &child_path);
     }
     cmd.current_dir(work_dir)
         .stdin(Stdio::null())
@@ -85,19 +90,18 @@ pub fn spawn_basalt(
         cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
 
-    let args_preview = if python_path.trim().is_empty() {
-        format!(
+    let args_preview = match &effective_python {
+        None => format!(
             "\"{}\" serve --config \"{}\"",
             exe_path.display(),
             config_path.display()
-        )
-    } else {
-        format!(
+        ),
+        Some(py) => format!(
             "\"{}\" serve --config \"{}\" --python \"{}\"",
             exe_path.display(),
             config_path.display(),
-            python_path.trim()
-        )
+            py.display()
+        ),
     };
     logs.push(LogLevel::Info, format!("启动命令：{args_preview}"));
     logs.push(LogLevel::Info, format!("工作目录：{}", work_dir.display()));
@@ -186,9 +190,106 @@ pub fn is_remote_api_base(url: &str) -> bool {
     )
 }
 
+pub fn build_engine_path_env(exe_path: &Path, work_dir: &Path) -> String {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut push_if_dir = |p: &Path| {
+        if p.is_dir() && !dirs.iter().any(|d| d == p) {
+            dirs.push(p.to_path_buf());
+        }
+    };
+
+    if let Some(exe_dir) = exe_path.parent() {
+        push_if_dir(exe_dir);
+        let root = if exe_dir
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("bin"))
+        {
+            exe_dir.parent().unwrap_or(exe_dir)
+        } else {
+            exe_dir
+        };
+        push_if_dir(root);
+        push_if_dir(&root.join(".venv").join("Scripts"));
+        push_if_dir(&exe_dir.join(".venv").join("Scripts"));
+    }
+    push_if_dir(work_dir);
+
+    for (key, val) in std::env::vars_os() {
+        let k = key.to_string_lossy().to_ascii_uppercase();
+        if k == "CUDA_PATH" || k.starts_with("CUDA_PATH_V") {
+            push_if_dir(&PathBuf::from(val).join("bin"));
+        }
+    }
+
+    let existing = std::env::var_os("PATH").unwrap_or_default();
+    let mut all: Vec<PathBuf> = dirs;
+    all.extend(std::env::split_paths(&existing));
+    std::env::join_paths(all)
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+pub fn resolve_python_exe(
+    exe_path: &Path,
+    config_path: &Path,
+    work_dir: &Path,
+    configured: &str,
+) -> Option<PathBuf> {
+    let explicit = configured.trim();
+    if !explicit.is_empty() {
+        return Some(PathBuf::from(explicit));
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(exe_dir) = exe_path.parent() {
+        let root = if exe_dir
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("bin"))
+        {
+            exe_dir.parent().unwrap_or(exe_dir)
+        } else {
+            exe_dir
+        };
+        candidates.push(root.join(".venv").join("Scripts").join("python.exe"));
+        candidates.push(exe_dir.join(".venv").join("Scripts").join("python.exe"));
+    }
+    candidates.push(work_dir.join(".venv").join("Scripts").join("python.exe"));
+    if let Some(cfg_dir) = config_path.parent() {
+        candidates.push(cfg_dir.join(".venv").join("Scripts").join("python.exe"));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prepends_engine_bin_and_finds_venv_python() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("basalt_proc_test_{nanos}"));
+        let bin = root.join("bin");
+        let scripts = root.join(".venv").join("Scripts");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&scripts).unwrap();
+        let exe = bin.join("basalt.exe");
+        let py = scripts.join("python.exe");
+        let cfg = root.join("basalt_config.json");
+        fs::write(&exe, b"").unwrap();
+        fs::write(&py, b"").unwrap();
+        fs::write(&cfg, b"{}").unwrap();
+
+        let path_env = build_engine_path_env(&exe, &root);
+        let first = std::env::split_paths(&path_env).next().unwrap();
+        assert_eq!(first, bin);
+
+        let found_py = resolve_python_exe(&exe, &cfg, &root, "").unwrap();
+        assert_eq!(found_py, py);
+
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn extracts_port_from_api_base() {

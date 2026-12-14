@@ -251,15 +251,19 @@ fn detect_basalt_exe(base_dir: &Path) -> Option<PathBuf> {
             return Some(p);
         }
     }
-    let entries = fs::read_dir(base_dir).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
+    for dir in [base_dir.to_path_buf(), base_dir.join("runtime")] {
+        let Ok(entries) = fs::read_dir(&dir) else {
             continue;
-        }
-        for candidate in [path.join("basalt.exe"), path.join("bin").join("basalt.exe")] {
-            if candidate.is_file() {
-                return Some(candidate);
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            for candidate in [path.join("basalt.exe"), path.join("bin").join("basalt.exe")] {
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
             }
         }
     }
