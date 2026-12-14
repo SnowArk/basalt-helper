@@ -371,6 +371,7 @@ impl App for BasaltApp {
                         if let Some(n) = &self.notifications {
                             n.clear();
                         }
+                        self.service.stop_managed_on_exit();
                         app.quit();
                         return;
                     }
@@ -429,6 +430,7 @@ impl App for BasaltApp {
 
     fn close_requested(&mut self, _window: Window) -> bool {
         if !self.app_config.minimize_to_tray_on_close {
+            self.service.stop_managed_on_exit();
             std::process::exit(0);
         }
         true

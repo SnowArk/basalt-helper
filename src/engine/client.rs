@@ -132,7 +132,8 @@ impl BasaltClient {
         let url = format!("{}{}", self.base_url, path);
         let req = self
             .apply_headers(crate::http::agent().post(&url).timeout(timeout))
-            .set("Content-Type", "application/json");
+            .set("Content-Type", "application/json")
+            .set("Connection", "close");
         match req.send_json(payload) {
             Ok(resp) => {
                 let body = resp
@@ -152,7 +153,16 @@ impl BasaltClient {
                 }
                 Err(format!("接口 {path} 失败（HTTP {code}）：{detail}"))
             }
-            Err(ureq::Error::Transport(err)) => Err(format!("请求 {url} 失败：{err}")),
+            Err(ureq::Error::Transport(err)) => {
+                let raw = err.to_string();
+                if raw.to_ascii_lowercase().contains("unexpected eof") {
+                    Err(format!(
+                        "请求 {url} 中断（Unexpected EOF）：Basalt 服务进程可能异常退出或标准输出管道已失效，请点击「重启」重新托管进程"
+                    ))
+                } else {
+                    Err(format!("请求 {url} 失败：{err}"))
+                }
+            }
         }
     }
 

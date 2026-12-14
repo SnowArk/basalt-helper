@@ -11,7 +11,8 @@ use crate::config::{AppConfig, BasaltConfigSnapshot, ConnectionMode};
 use crate::engine::client::{BasaltClient, EngineStatusResponse, HealthResponse};
 use crate::engine::log_store::{LogEntry, LogLevel, LogStore};
 use crate::engine::process::{
-    PersistedRuntimeState, is_remote_api_base, locate_external_pid, spawn_basalt, stop_basalt_pid,
+    PersistedRuntimeState, engine_log_file_path, is_remote_api_base, locate_external_pid,
+    spawn_basalt, start_engine_log_tail, stop_basalt_pid,
 };
 use crate::engine::registry::DownloadHandle;
 use crate::model::planner::MemoryPlan;
@@ -216,6 +217,18 @@ impl EngineService {
         let op_in_flight = Arc::new(AtomicBool::new(false));
         let window_open = Arc::new(AtomicBool::new(false));
         let waker_slot: Arc<Mutex<Option<Waker>>> = Arc::new(Mutex::new(None));
+        let engine_log_tail_gen = Arc::new(AtomicU64::new(0));
+
+        if persisted.managed_pid.is_some()
+            && initial_config.connection_mode == ConnectionMode::Local
+        {
+            start_engine_log_tail(
+                engine_log_file_path(),
+                true,
+                logs.clone(),
+                engine_log_tail_gen.clone(),
+            );
+        }
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<EngineCommand>();
         let (notify_tx, notify_rx) = mpsc::channel::<NotifyEvent>();
@@ -232,6 +245,7 @@ impl EngineService {
             let op_in_flight = op_in_flight.clone();
             let waker_slot = waker_slot.clone();
             let notify_tx = notify_tx.clone();
+            let engine_log_tail_gen = engine_log_tail_gen.clone();
             std::thread::Builder::new()
                 .name("basalt-worker".to_owned())
                 .spawn(move || {
@@ -247,6 +261,7 @@ impl EngineService {
                         op_in_flight,
                         waker_slot,
                         notify_tx,
+                        engine_log_tail_gen,
                     );
                 })
                 .expect("spawn basalt-worker");
@@ -483,6 +498,32 @@ impl EngineService {
         }
         out
     }
+
+    /// 退出本地管理工具前停止由本工具托管的 Basalt 进程树，避免退出后残留后台显存占用。
+    pub fn stop_managed_on_exit(&self) {
+        let mode = self
+            .app_cfg
+            .read()
+            .map(|c| c.connection_mode)
+            .unwrap_or(ConnectionMode::Local);
+        if mode != ConnectionMode::Local {
+            return;
+        }
+        let pid = self
+            .snapshot
+            .read()
+            .ok()
+            .and_then(|s| s.managed_pid)
+            .filter(|&p| is_process_alive(p));
+        let Some(pid) = pid else {
+            return;
+        };
+        if let Err(err) = stop_basalt_pid(pid, &self.logs) {
+            self.logs
+                .push(LogLevel::Warn, format!("退出时停止 Basalt 失败：{err}"));
+        }
+        PersistedRuntimeState::default().save();
+    }
 }
 
 fn wake_ui(slot: &Arc<Mutex<Option<Waker>>>) {
@@ -580,6 +621,7 @@ fn worker_loop(
     op_in_flight: Arc<AtomicBool>,
     waker_slot: Arc<Mutex<Option<Waker>>>,
     notify_tx: Sender<NotifyEvent>,
+    engine_log_tail_gen: Arc<AtomicU64>,
 ) {
     let mut hw = HardwareMonitor::new();
     while let Ok(cmd) = cmd_rx.recv() {
@@ -701,18 +743,10 @@ fn worker_loop(
                         &child_handle,
                         &waker_slot,
                         &notify_tx,
+                        &engine_log_tail_gen,
                     ),
-                    EngineCommand::Stop => handle_stop(
-                        &snapshot,
-                        &app_cfg,
-                        &logs,
-                        &child_handle,
-                        &mut hw,
-                        &waker_slot,
-                        &notify_tx,
-                    ),
-                    EngineCommand::Restart => {
-                        handle_stop(
+                    EngineCommand::Stop => {
+                        let _ = handle_stop(
                             &snapshot,
                             &app_cfg,
                             &logs,
@@ -720,16 +754,31 @@ fn worker_loop(
                             &mut hw,
                             &waker_slot,
                             &notify_tx,
+                            false,
                         );
-                        std::thread::sleep(Duration::from_millis(400));
-                        handle_start(
+                    }
+                    EngineCommand::Restart => {
+                        if handle_stop(
                             &snapshot,
                             &app_cfg,
                             &logs,
                             &child_handle,
+                            &mut hw,
                             &waker_slot,
                             &notify_tx,
-                        );
+                            true,
+                        ) {
+                            std::thread::sleep(Duration::from_millis(400));
+                            handle_start(
+                                &snapshot,
+                                &app_cfg,
+                                &logs,
+                                &child_handle,
+                                &waker_slot,
+                                &notify_tx,
+                                &engine_log_tail_gen,
+                            );
+                        }
                     }
                     EngineCommand::UnloadModel => handle_unload(
                         &snapshot,
@@ -765,6 +814,7 @@ fn handle_start(
     child_handle: &Arc<Mutex<Option<Child>>>,
     waker_slot: &Arc<Mutex<Option<Waker>>>,
     notify_tx: &Sender<NotifyEvent>,
+    engine_log_tail_gen: &Arc<AtomicU64>,
 ) {
     let cfg = app_cfg.read().map(|g| g.clone()).unwrap_or_default();
     let (basalt_cfg, api_base_res, api_key) = refresh_basalt_config_if_needed(&cfg, snapshot, true);
@@ -871,6 +921,7 @@ fn handle_start(
         cfg.resolved_api_key_file(&basalt_cfg)
     };
 
+    let eng_log = engine_log_file_path();
     let spawned = match spawn_basalt(
         &exe,
         &cfg_path,
@@ -878,6 +929,8 @@ fn handle_start(
         &cfg.python_path,
         api_key_file.as_deref(),
         &extra_bins,
+        &eng_log,
+        engine_log_tail_gen.clone(),
         logs.clone(),
     ) {
         Ok(s) => s,
@@ -995,6 +1048,7 @@ fn handle_start(
     push_notify(notify_tx, waker_slot, "start-timeout", "Basalt 启动超时", msg);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_stop(
     snapshot: &Arc<RwLock<ServiceSnapshot>>,
     app_cfg: &Arc<RwLock<AppConfig>>,
@@ -1003,7 +1057,8 @@ fn handle_stop(
     hw: &mut HardwareMonitor,
     waker_slot: &Arc<Mutex<Option<Waker>>>,
     notify_tx: &Sender<NotifyEvent>,
-) {
+    is_restart: bool,
+) -> bool {
     let before = hw.sample(false);
     let cfg = app_cfg.read().map(|g| g.clone()).unwrap_or_default();
     let (_basalt_cfg, api_base_res, _api_key) = refresh_basalt_config_if_needed(&cfg, snapshot, false);
@@ -1020,22 +1075,32 @@ fn handle_stop(
 
     let Some(pid) = target_pid else {
         if let Ok(mut g) = snapshot.write() {
-            g.phase = EnginePhase::Stopped;
             g.managed_pid = None;
             g.external_running = false;
             g.started_at_unix = None;
             g.health = None;
             g.status = None;
-            g.busy_message = None;
+            if is_restart {
+                g.phase = EnginePhase::Starting;
+                g.busy_message = Some("未发现旧进程，正在启动 Basalt 引擎...".to_owned());
+            } else {
+                g.phase = EnginePhase::Stopped;
+                g.busy_message = None;
+            }
         }
         PersistedRuntimeState::default().save();
         logs.push(LogLevel::Info, "未发现运行中的 Basalt 进程");
-        return;
+        wake_ui(waker_slot);
+        return true;
     };
 
     if let Ok(mut g) = snapshot.write() {
         g.phase = EnginePhase::Stopping;
-        g.busy_message = Some(format!("正在停止 Basalt 进程树（PID {pid}）..."));
+        g.busy_message = Some(if is_restart {
+            format!("正在停止旧 Basalt 进程树（PID {pid}）以重启...")
+        } else {
+            format!("正在停止 Basalt 进程树（PID {pid}）...")
+        });
         g.last_error = None;
     }
     wake_ui(waker_slot);
@@ -1044,7 +1109,7 @@ fn handle_stop(
         logs.push(LogLevel::Error, &err);
         set_error(snapshot, err.clone());
         push_notify(notify_tx, waker_slot, "stop-failed", "停止 Basalt 失败", err);
-        return;
+        return false;
     }
 
     if let Ok(mut ch) = child_handle.lock()
@@ -1059,22 +1124,32 @@ fn handle_stop(
     let release_note = format_release_delta(&before, &after);
 
     if let Ok(mut g) = snapshot.write() {
-        g.phase = EnginePhase::Stopped;
         g.managed_pid = None;
         g.external_running = false;
         g.started_at_unix = None;
         g.health = None;
         g.status = None;
         g.hardware = after;
-        g.busy_message = None;
-        g.last_release_note = release_note.clone();
+        if is_restart {
+            g.phase = EnginePhase::Starting;
+            g.busy_message = Some("旧进程已停止，正在重新启动 Basalt...".to_owned());
+            g.last_release_note = None;
+        } else {
+            g.phase = EnginePhase::Stopped;
+            g.busy_message = None;
+            g.last_release_note = release_note.clone();
+        }
     }
+    wake_ui(waker_slot);
 
     let body = release_note
         .map(|n| format!("Basalt 已停止（{n}）"))
         .unwrap_or_else(|| "Basalt 进程已停止".to_owned());
     logs.push(LogLevel::Success, &body);
-    push_notify(notify_tx, waker_slot, "stop-ok", "Basalt 已停止", body);
+    if !is_restart {
+        push_notify(notify_tx, waker_slot, "stop-ok", "Basalt 已停止", body);
+    }
+    true
 }
 
 fn handle_unload(

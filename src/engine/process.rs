@@ -1,8 +1,9 @@
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -55,6 +56,87 @@ pub struct SpawnedBasalt {
     pub pid: u32,
 }
 
+pub fn engine_log_file_path() -> PathBuf {
+    AppConfig::app_dir().join("logs").join("basalt_engine.log")
+}
+
+fn open_shared_log_for_write(path: &Path) -> Result<fs::File, String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建引擎日志目录失败：{e}"))?;
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.create(true).write(true).truncate(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // 允许管理工具重启后继续共享读写该日志文件，避免子进程退出前锁死文件。
+        opts.share_mode(0x0000_0001 | 0x0000_0002 | 0x0000_0004);
+    }
+    opts.open(path)
+        .map_err(|e| format!("打开引擎日志文件 {} 失败：{e}", path.display()))
+}
+
+fn open_shared_log_for_read(path: &Path) -> std::io::Result<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.share_mode(0x0000_0001 | 0x0000_0002 | 0x0000_0004);
+    }
+    opts.open(path)
+}
+
+/// 增量追踪引擎日志文件的新增输出并推送到控制台日志；当有新代次启动时旧线程自动退出。
+pub fn start_engine_log_tail(
+    log_path: PathBuf,
+    start_from_end: bool,
+    logs: Arc<LogStore>,
+    tail_gen: Arc<AtomicU64>,
+) {
+    let my_gen = tail_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let initial_pos = if start_from_end {
+        fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0)
+    } else {
+        0
+    };
+    std::thread::Builder::new()
+        .name("basalt-log-tail".to_owned())
+        .spawn(move || {
+            let mut pos = initial_pos;
+            while tail_gen.load(Ordering::SeqCst) == my_gen {
+                if let Ok(meta) = fs::metadata(&log_path) {
+                    let len = meta.len();
+                    if len < pos {
+                        pos = 0;
+                    }
+                    if len > pos
+                        && let Ok(mut file) = open_shared_log_for_read(&log_path)
+                        && file.seek(SeekFrom::Start(pos)).is_ok()
+                    {
+                        let mut buf = Vec::new();
+                        if file.read_to_end(&mut buf).is_ok()
+                            && let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n')
+                        {
+                            let complete = &buf[..=last_nl];
+                            pos += (last_nl + 1) as u64;
+                            let text = String::from_utf8_lossy(complete);
+                            for line in text.lines() {
+                                let trimmed = line.trim_end_matches('\r').trim_end();
+                                if !trimmed.is_empty() {
+                                    logs.push_engine_line(trimmed);
+                                }
+                            }
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        })
+        .ok();
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_basalt(
     exe_path: &Path,
     config_path: &Path,
@@ -62,6 +144,8 @@ pub fn spawn_basalt(
     python_path: &str,
     api_key_file: Option<&Path>,
     extra_bin_dirs: &[PathBuf],
+    engine_log_path: &Path,
+    tail_gen: Arc<AtomicU64>,
     logs: Arc<LogStore>,
 ) -> Result<SpawnedBasalt, String> {
     if !exe_path.is_file() {
@@ -70,6 +154,11 @@ pub fn spawn_basalt(
     if !config_path.is_file() {
         return Err(format!("找不到配置文件：{}", config_path.display()));
     }
+
+    let stdout_file = open_shared_log_for_write(engine_log_path)?;
+    let stderr_file = stdout_file
+        .try_clone()
+        .map_err(|e| format!("复制引擎日志文件句柄失败：{e}"))?;
 
     let mut cmd = Command::new(exe_path);
     let effective_python = resolve_python_exe(exe_path, config_path, work_dir, python_path);
@@ -84,10 +173,11 @@ pub fn spawn_basalt(
     if !child_path.is_empty() {
         cmd.env("PATH", &child_path);
     }
+    cmd.env("PYTHONUNBUFFERED", "1");
     cmd.current_dir(work_dir)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file));
 
     #[cfg(windows)]
     {
@@ -109,42 +199,12 @@ pub fn spawn_basalt(
     logs.push(LogLevel::Info, format!("启动命令：{args_preview}"));
     logs.push(LogLevel::Info, format!("工作目录：{}", work_dir.display()));
 
-    let mut child = cmd
+    let child = cmd
         .spawn()
         .map_err(|e| format!("拉起 Basalt 进程失败：{e}"))?;
     let pid = child.id();
 
-    if let Some(stdout) = child.stdout.take() {
-        let log_clone = logs.clone();
-        std::thread::Builder::new()
-            .name("basalt-stdout".to_owned())
-            .spawn(move || {
-                let reader = BufReader::new(stdout);
-                for line in reader.lines().map_while(Result::ok) {
-                    let trimmed = line.trim_end();
-                    if !trimmed.is_empty() {
-                        log_clone.push_engine_line(trimmed);
-                    }
-                }
-            })
-            .ok();
-    }
-
-    if let Some(stderr) = child.stderr.take() {
-        let log_clone = logs.clone();
-        std::thread::Builder::new()
-            .name("basalt-stderr".to_owned())
-            .spawn(move || {
-                let reader = BufReader::new(stderr);
-                for line in reader.lines().map_while(Result::ok) {
-                    let trimmed = line.trim_end();
-                    if !trimmed.is_empty() {
-                        log_clone.push_engine_line(trimmed);
-                    }
-                }
-            })
-            .ok();
-    }
+    start_engine_log_tail(engine_log_path.to_path_buf(), false, logs, tail_gen);
 
     Ok(SpawnedBasalt { child, pid })
 }
@@ -315,5 +375,32 @@ mod tests {
         assert!(!is_remote_api_base("http://[::1]:8080"));
         assert!(is_remote_api_base("http://basalt-server.local:8080"));
         assert!(is_remote_api_base("http://192.168.1.20:8080"));
+    }
+
+    #[test]
+    fn tails_shared_engine_log_file_lines() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("basalt_tail_test_{nanos}"));
+        let ui_log = root.join("ui.log");
+        let eng_log = root.join("engine.log");
+        let store = Arc::new(LogStore::new(ui_log));
+        let tail_gen = Arc::new(AtomicU64::new(0));
+
+        {
+            use std::io::Write;
+            let mut f = open_shared_log_for_write(&eng_log).unwrap();
+            start_engine_log_tail(eng_log.clone(), false, store.clone(), tail_gen.clone());
+            writeln!(f, "[server] loading model weights").unwrap();
+            f.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+        }
+
+        tail_gen.fetch_add(1, Ordering::SeqCst);
+        let (_, entries) = store.snapshot();
+        assert!(entries.iter().any(|e| e.text.contains("[server] loading model weights")));
+        let _ = fs::remove_dir_all(&root);
     }
 }
