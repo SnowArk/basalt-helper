@@ -139,7 +139,7 @@ pub fn show(
 
             // 区块 1：启动远程管理服务（独立开关，打开后允许其它设备通过浏览器或本工具远程控制本机）
             fluent_card(ui, &pal).w_fill().p(20).gap(14).children(|ui| {
-                ui.row().w_fill().items_center().gap(10).children(|ui| {
+                ui.row().w_fill().flex_wrap().items_center().gap(10).children(|ui| {
                     card_header(ui, &pal, IconName::Globe, &tr("settings-web-title"));
                     if web_status.running {
                         status_pill(
@@ -262,9 +262,9 @@ pub fn show(
 
                 if web_status.running {
                     ui.separator();
-                    ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    ui.row().w_fill().flex_wrap().items_center().gap(8).children(|ui| {
                         ui.text("本机访问：").text_sm().muted();
-                        ui.text(&web_status.local_url).mono().text_sm();
+                        ui.text(&web_status.local_url).mono().text_sm().truncate();
                         ui.spacer();
                         if ui.button(tr("btn-copy")).small().ghost().clicked() {
                             ui.copy_text(&web_status.local_url);
@@ -276,9 +276,9 @@ pub fn show(
                     });
                     for url in &web_status.lan_urls {
                         ui.key(url, |ui| {
-                            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                            ui.row().w_fill().flex_wrap().items_center().gap(8).children(|ui| {
                                 ui.text("局域网 / Tailscale：").text_sm().muted();
-                                ui.text(url).mono().text_sm();
+                                ui.text(url).mono().text_sm().truncate();
                                 ui.spacer();
                                 if ui.button(tr("btn-copy")).small().ghost().clicked() {
                                     ui.copy_text(url);
@@ -287,7 +287,7 @@ pub fn show(
                             });
                         });
                     }
-                    ui.row().w_fill().items_center().gap(10).children(|ui| {
+                    ui.row().w_fill().flex_wrap().items_center().gap(10).children(|ui| {
                         ui.text(format_args!(
                             "安全策略：PBKDF2 20万轮散列 · 连续失败 5 次锁定 30 分钟 · 当前锁定 IP：{locked_ip_count} 个"
                         ))
@@ -346,7 +346,7 @@ pub fn show(
                     ui.field("远程连接方式").children(|ui| {
                         if ui
                             .select(&mut draft.connection_mode, &remote_kinds)
-                            .w(480)
+                            .w_fill()
                             .changed()
                         {
                             *dirty = true;
@@ -624,7 +624,7 @@ pub fn show(
 
                 ui.separator();
 
-                ui.row().w_fill().gap(16).children(|ui| {
+                ui.row().w_fill().flex_wrap().gap(16).children(|ui| {
                     let themes = [
                         (ThemeMode::System, tr("theme-system")),
                         (ThemeMode::Light, tr("theme-light")),

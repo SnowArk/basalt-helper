@@ -305,6 +305,7 @@ pub fn show(
                 ui.container(
                     Style::row()
                         .w_fill()
+                        .flex_wrap()
                         .items_center()
                         .gap(10)
                         .p(10)
@@ -339,7 +340,7 @@ pub fn show(
                     }
                 });
 
-                ui.row().w_fill().items_center().gap(12).children(|ui| {
+                ui.row().w_fill().flex_wrap().items_center().gap(12).children(|ui| {
                     ui.text("下载镜像").text_sm().muted().w(Sizing::Fixed(72.0));
                     let mirror_opts: Vec<(String, &'static str)> = MIRRORS
                         .iter()
@@ -350,7 +351,7 @@ pub fn show(
                     } else {
                         cfg.engine_mirror.clone()
                     };
-                    if ui.select(&mut mirror, &mirror_opts).w(200).changed() {
+                    if ui.select(&mut mirror, &mirror_opts).w(180).changed() {
                         if is_remote_helper {
                             state.remote_mirror = mirror;
                         } else {
@@ -422,14 +423,15 @@ pub fn show(
 
             // 远程最新版本与下载安装卡片
             fluent_card(ui, &pal).w_fill().p(20).gap(12).children(|ui| {
-                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                ui.row().w_fill().flex_wrap().items_center().gap(8).children(|ui| {
                     card_header(ui, &pal, IconName::Tag, "GitHub 最新版本");
                     ui.spacer();
                     if !state.update_cache.checked_at.is_empty() {
                         ui.text(format_args!("上次检查: {}", state.update_cache.checked_at))
                             .mono()
                             .text_sm()
-                            .muted();
+                            .muted()
+                            .truncate();
                     }
                 });
 
@@ -441,7 +443,7 @@ pub fn show(
 
                 if let Some(latest) = &state.update_cache.latest {
                     let asset = pick_windows_asset(&state.update_cache).cloned();
-                    ui.row().w_fill().items_center().gap(10).children(|ui| {
+                    ui.row().w_fill().flex_wrap().items_center().gap(10).children(|ui| {
                         ui.badge(format_args!("v{}", latest.version)).primary();
                         if latest.prerelease {
                             ui.badge("预发布").warning();
@@ -452,7 +454,8 @@ pub fn show(
                                 latest.published_at.chars().take(10).collect::<String>()
                             ))
                             .text_sm()
-                            .muted();
+                            .muted()
+                            .truncate();
                         }
                         ui.spacer();
                         if ui
@@ -620,8 +623,8 @@ pub fn show(
                                     .rounded(10),
                             )
                             .children(|ui| {
-                                ui.row().w_fill().items_center().gap(8).children(|ui| {
-                                    ui.text(&inst.name).font_semibold();
+                                ui.row().w_fill().flex_wrap().items_center().gap(8).children(|ui| {
+                                    ui.text(&inst.name).font_semibold().truncate();
                                     if !inst.version.is_empty() {
                                         status_pill(
                                             ui,
