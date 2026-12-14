@@ -1,5 +1,5 @@
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -13,6 +13,7 @@ use crate::engine::log_store::{LogEntry, LogLevel, LogStore};
 use crate::engine::process::{
     PersistedRuntimeState, is_remote_api_base, locate_external_pid, spawn_basalt, stop_basalt_pid,
 };
+use crate::engine::registry::DownloadHandle;
 use crate::model::planner::MemoryPlan;
 use crate::platform::process_tree::is_process_alive;
 use crate::remote::RemoteHelperClient;
@@ -76,6 +77,14 @@ pub enum RemoteConnState {
     Disconnected,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RemoteSyncRevs {
+    pub basalt_config_hash: u64,
+    pub server_config_hash: u64,
+    pub engines_rev: u64,
+    pub engine_downloading: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct ServiceSnapshot {
     pub phase: EnginePhase,
@@ -96,6 +105,7 @@ pub struct ServiceSnapshot {
     pub last_release_note: Option<String>,
     pub remote_plan: Option<Result<MemoryPlan, String>>,
     pub remote_conn: RemoteConnState,
+    pub sync_revs: RemoteSyncRevs,
 }
 
 impl Default for ServiceSnapshot {
@@ -119,6 +129,7 @@ impl Default for ServiceSnapshot {
             last_release_note: None,
             remote_plan: None,
             remote_conn: RemoteConnState::Connecting,
+            sync_revs: RemoteSyncRevs::default(),
         }
     }
 }
@@ -138,6 +149,10 @@ pub struct EngineService {
     snapshot: Arc<RwLock<ServiceSnapshot>>,
     remote_logs: Arc<RwLock<Vec<LogEntry>>>,
     remote_client: Arc<RwLock<Option<RemoteHelperClient>>>,
+    app_cfg: Arc<RwLock<AppConfig>>,
+    app_cfg_rev: Arc<AtomicU64>,
+    engines_rev: Arc<AtomicU64>,
+    engine_downloader: DownloadHandle,
     logs: Arc<LogStore>,
     cmd_tx: Sender<EngineCommand>,
     notify_rx: Mutex<Receiver<NotifyEvent>>,
@@ -190,6 +205,9 @@ impl EngineService {
         let remote_client: Arc<RwLock<Option<RemoteHelperClient>>> =
             Arc::new(RwLock::new(init_remote));
         let app_cfg = Arc::new(RwLock::new(initial_config.clone()));
+        let app_cfg_rev = Arc::new(AtomicU64::new(0));
+        let engines_rev = Arc::new(AtomicU64::new(0));
+        let engine_downloader = DownloadHandle::new();
         let child_handle: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
         let op_in_flight = Arc::new(AtomicBool::new(false));
         let window_open = Arc::new(AtomicBool::new(false));
@@ -267,12 +285,59 @@ impl EngineService {
             snapshot,
             remote_logs,
             remote_client,
+            app_cfg,
+            app_cfg_rev,
+            engines_rev,
+            engine_downloader,
             logs,
             cmd_tx,
             notify_rx: Mutex::new(notify_rx),
             window_open,
             waker_slot,
         }
+    }
+
+    pub fn app_config(&self) -> AppConfig {
+        self.app_cfg
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn app_config_arc(&self) -> Arc<RwLock<AppConfig>> {
+        self.app_cfg.clone()
+    }
+
+    pub fn app_config_rev(&self) -> u64 {
+        self.app_cfg_rev.load(Ordering::SeqCst)
+    }
+
+    pub fn apply_app_config(&self, next: AppConfig) -> u64 {
+        if let Ok(mut g) = self.app_cfg.write() {
+            *g = next.clone();
+        }
+        let rev = self.app_cfg_rev.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = self.cmd_tx.send(EngineCommand::UpdateAppConfig(next));
+        wake_ui(&self.waker_slot);
+        rev
+    }
+
+    pub fn engines_rev(&self) -> u64 {
+        self.engines_rev.load(Ordering::SeqCst)
+    }
+
+    pub fn bump_engines_rev(&self) -> u64 {
+        let rev = self.engines_rev.fetch_add(1, Ordering::SeqCst) + 1;
+        wake_ui(&self.waker_slot);
+        rev
+    }
+
+    pub fn engine_downloader(&self) -> DownloadHandle {
+        self.engine_downloader.clone()
+    }
+
+    pub fn waker(&self) -> Option<Waker> {
+        self.waker_slot.lock().ok().and_then(|g| g.clone())
     }
 
     pub fn remote_client(&self) -> Option<RemoteHelperClient> {

@@ -9,9 +9,13 @@ use cpui::{App, AppControl, Color, IconName, Options, Style, Ui, Window};
 use cpui_desktop::{SingleInstance, Tray, TrayEvent};
 use cpui_notify::{Notification, Notifications};
 
-use crate::config::basalt_config::{apply_model_to_basalt_json, atomic_write_text};
+use crate::config::basalt_config::{FileStamp, apply_model_to_basalt_json, atomic_write_text};
 use crate::config::{AppConfig, ConnectionMode, ThemeMode};
-use crate::engine::{EngineCommand, EnginePhase, EngineService, LogLevel, RemoteConnState};
+use crate::engine::registry::load_cached_update;
+use crate::engine::{
+    EngineCommand, EnginePhase, EngineService, LogLevel, RemoteConnState, RemoteSyncRevs,
+    ServiceSnapshot,
+};
 use crate::i18n::tr;
 use crate::platform::{autostart, shell};
 use crate::web::server::WebServerController;
@@ -65,6 +69,13 @@ pub struct BasaltApp {
     last_tray_key: Option<(EnginePhase, String, bool, String)>,
     open_main_on_start: bool,
     pending_appearance: Option<ThemeMode>,
+    last_app_cfg_rev: u64,
+    last_engines_rev: u64,
+    last_engines_dl_running: bool,
+    last_basalt_cfg_stamp: Option<FileStamp>,
+    last_rendered_page: Option<Page>,
+    last_remote_conn: RemoteConnState,
+    last_remote_sync_revs: Option<RemoteSyncRevs>,
 }
 
 impl BasaltApp {
@@ -87,6 +98,9 @@ impl BasaltApp {
             Page::Overview
         };
         let draft = app_config.clone();
+        let mut engines_state = EnginesPageState::default();
+        engines_state.downloader = service.engine_downloader();
+        let initial_snap = service.snapshot();
 
         Self {
             instance,
@@ -103,7 +117,7 @@ impl BasaltApp {
             settings_page_state: SettingsPageState::default(),
             current_page: initial_page,
             overview_state: OverviewState::default(),
-            engines_state: EnginesPageState::default(),
+            engines_state,
             models_state: ModelsPageState::default(),
             runtime_state: RuntimePageState::default(),
             config_page_state: BasaltConfigPageState::default(),
@@ -113,6 +127,139 @@ impl BasaltApp {
             last_tray_key: None,
             open_main_on_start: !start_minimized,
             pending_appearance: None,
+            last_app_cfg_rev: 0,
+            last_engines_rev: 0,
+            last_engines_dl_running: false,
+            last_basalt_cfg_stamp: initial_snap.basalt_config.stamp,
+            last_rendered_page: None,
+            last_remote_conn: initial_snap.remote_conn,
+            last_remote_sync_revs: None,
+        }
+    }
+
+    /// 同步共享配置变更、远端版本修订号与切页自动刷新状态。
+    fn sync_shared_and_pages(&mut self, snap: &ServiceSnapshot, mode: ConnectionMode) {
+        let rev = self.service.app_config_rev();
+        if rev != self.last_app_cfg_rev {
+            self.last_app_cfg_rev = rev;
+            let fresh = self.service.app_config();
+            let appearance_changed = fresh.theme != self.app_config.theme;
+            let web_changed = fresh.web_enabled != self.app_config.web_enabled
+                || fresh.web_bind_lan != self.app_config.web_bind_lan
+                || fresh.web_port != self.app_config.web_port
+                || fresh.web_access_code != self.app_config.web_access_code;
+            self.app_config = fresh.clone();
+            if !self.settings_dirty {
+                self.settings_draft = fresh;
+            }
+            if appearance_changed {
+                self.pending_appearance = Some(self.app_config.theme);
+            }
+            if web_changed {
+                self.web_server.apply_config(&self.app_config);
+            }
+            self.engines_state.initialized = false;
+            self.models_state.initialized = false;
+            self.runtime_state.initialized = false;
+        }
+
+        if mode != ConnectionMode::RemoteHelper {
+            let erev = self.service.engines_rev();
+            let dl_running = self.engines_state.downloader.snapshot().running;
+            if erev != self.last_engines_rev || (self.last_engines_dl_running && !dl_running) {
+                self.last_engines_rev = erev;
+                self.engines_state.initialized = false;
+                self.engines_state.update_cache = load_cached_update();
+            }
+            self.last_engines_dl_running = dl_running;
+
+            if snap.basalt_config.stamp != self.last_basalt_cfg_stamp {
+                self.last_basalt_cfg_stamp = snap.basalt_config.stamp.clone();
+                self.models_state.initialized = false;
+            }
+        } else {
+            if snap.remote_conn == RemoteConnState::Connected {
+                if self.last_remote_conn != RemoteConnState::Connected {
+                    self.engines_state.remote_loaded = false;
+                    self.models_state.remote_loaded = false;
+                    if !self.runtime_state.dirty {
+                        self.runtime_state.remote_loaded = false;
+                    }
+                    if !self.config_page_state.dirty {
+                        self.config_page_state.remote_loaded = false;
+                    }
+                }
+                if let Some(prev) = self.last_remote_sync_revs {
+                    if prev.basalt_config_hash != snap.sync_revs.basalt_config_hash {
+                        self.models_state.remote_loaded = false;
+                        if self.config_page_state.dirty {
+                            self.config_page_state.disk_changed_while_dirty = true;
+                        } else {
+                            self.config_page_state.remote_loaded = false;
+                        }
+                    }
+                    if prev.server_config_hash != snap.sync_revs.server_config_hash {
+                        self.engines_state.remote_loaded = false;
+                        self.models_state.remote_loaded = false;
+                        if self.runtime_state.dirty {
+                            self.runtime_state.external_changed_while_dirty = true;
+                        } else {
+                            self.runtime_state.remote_loaded = false;
+                        }
+                    }
+                    if prev.engines_rev != snap.sync_revs.engines_rev
+                        || (prev.engine_downloading && !snap.sync_revs.engine_downloading)
+                        || (self.current_page == Page::Engines
+                            && snap.sync_revs.engine_downloading
+                            && !self.engines_state.remote_loading)
+                    {
+                        self.engines_state.remote_loaded = false;
+                    }
+                }
+                self.last_remote_sync_revs = Some(snap.sync_revs);
+            } else {
+                self.last_remote_sync_revs = None;
+            }
+            self.last_remote_conn = snap.remote_conn;
+        }
+
+        if self.last_rendered_page != Some(self.current_page) {
+            self.last_rendered_page = Some(self.current_page);
+            match self.current_page {
+                Page::Engines => {
+                    if mode == ConnectionMode::RemoteHelper {
+                        self.engines_state.remote_loaded = false;
+                    } else {
+                        self.engines_state.initialized = false;
+                    }
+                }
+                Page::Models => {
+                    if mode == ConnectionMode::RemoteHelper {
+                        self.models_state.remote_loaded = false;
+                    } else {
+                        self.models_state.initialized = false;
+                    }
+                }
+                Page::Runtime => {
+                    if mode == ConnectionMode::RemoteHelper {
+                        if !self.runtime_state.dirty {
+                            self.runtime_state.remote_loaded = false;
+                        }
+                    } else {
+                        self.runtime_state.initialized = false;
+                    }
+                }
+                Page::BasaltConfig => {
+                    if mode == ConnectionMode::RemoteHelper {
+                        if !self.config_page_state.dirty {
+                            self.config_page_state.remote_loaded = false;
+                        }
+                    } else {
+                        self.service.send(EngineCommand::ReloadBasaltConfig);
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -305,6 +452,17 @@ impl App for BasaltApp {
         }
 
         let snap = self.service.snapshot();
+        self.sync_shared_and_pages(&snap, mode);
+        let mode = self.app_config.connection_mode;
+        let show_host_pages = mode != ConnectionMode::DirectBasalt;
+        if !show_host_pages
+            && matches!(
+                self.current_page,
+                Page::Engines | Page::Models | Page::Runtime | Page::BasaltConfig
+            )
+        {
+            self.current_page = Page::Overview;
+        }
         let logs = self.service.effective_logs(mode);
         let log_dir = self.service.logs().log_path();
         let remote_client = if mode == ConnectionMode::RemoteHelper {
@@ -745,9 +903,9 @@ impl App for BasaltApp {
                                     self.engines_state.feedback = Some((false, err));
                                 } else {
                                     self.web_server.apply_config(&self.app_config);
-                                    self.service.send(EngineCommand::UpdateAppConfig(
-                                        self.app_config.clone(),
-                                    ));
+                                    self.last_app_cfg_rev =
+                                        self.service.apply_app_config(self.app_config.clone());
+                                    self.last_engines_rev = self.service.bump_engines_rev();
                                     self.engines_state.feedback = Some((
                                         true,
                                         format!("已切换当前引擎为 {}", exe.display()),
@@ -766,6 +924,12 @@ impl App for BasaltApp {
                                 self.settings_draft = self.app_config.clone();
                                 let _ = self.app_config.save();
                                 self.web_server.apply_config(&self.app_config);
+                                self.last_app_cfg_rev =
+                                    self.service.apply_app_config(self.app_config.clone());
+                                self.last_engines_rev = self.service.bump_engines_rev();
+                            }
+                            EnginesPageAction::EnginesCatalogChanged => {
+                                self.last_engines_rev = self.service.bump_engines_rev();
                             }
                         }
                     }
@@ -783,6 +947,9 @@ impl App for BasaltApp {
                                 self.settings_draft = self.app_config.clone();
                                 let _ = self.app_config.save();
                                 self.web_server.apply_config(&self.app_config);
+                                self.last_app_cfg_rev =
+                                    self.service.apply_app_config(self.app_config.clone());
+                                self.last_engines_rev = self.service.bump_engines_rev();
                             }
                             ModelsPageAction::UseModelInConfig { model_path, alias } => {
                                 if let Some(cfg_path) = &snap.basalt_config.path {
@@ -812,6 +979,13 @@ impl App for BasaltApp {
                                     ));
                                 }
                             }
+                            ModelsPageAction::RemoteModelApplied => {
+                                self.config_page_state.remote_loaded = false;
+                                self.current_page = Page::BasaltConfig;
+                            }
+                            ModelsPageAction::ModelsRegistryChanged => {
+                                self.last_engines_rev = self.service.bump_engines_rev();
+                            }
                         }
                     }
                     Page::Runtime => {
@@ -833,9 +1007,8 @@ impl App for BasaltApp {
                                     self.runtime_state.feedback = Some((false, err));
                                 } else {
                                     self.web_server.apply_config(&self.app_config);
-                                    self.service.send(EngineCommand::UpdateAppConfig(
-                                        self.app_config.clone(),
-                                    ));
+                                    self.last_app_cfg_rev =
+                                        self.service.apply_app_config(self.app_config.clone());
                                     self.runtime_state.refresh_local(&self.app_config);
                                     ui.toast("运行环境设置已保存");
                                 }
@@ -854,6 +1027,9 @@ impl App for BasaltApp {
                                 self.current_page = Page::Settings;
                             }
                             ConfigPageAction::SendCommand(cmd) => self.service.send(cmd),
+                            ConfigPageAction::RemoteSaved => {
+                                self.models_state.remote_loaded = false;
+                            }
                         }
                     }
                     Page::Chat => {
@@ -907,6 +1083,11 @@ impl App for BasaltApp {
                                         self.engines_state.remote_loaded = false;
                                         self.models_state.remote_loaded = false;
                                         self.runtime_state.remote_loaded = false;
+                                        self.engines_state.initialized = false;
+                                        self.models_state.initialized = false;
+                                        self.runtime_state.initialized = false;
+                                        self.last_remote_sync_revs = None;
+                                        self.last_remote_conn = RemoteConnState::Connecting;
                                         self.last_tray_key = None;
                                         self.settings_feedback = Some((
                                             true,
@@ -915,8 +1096,8 @@ impl App for BasaltApp {
                                                 AppConfig::file_path().display()
                                             ),
                                         ));
-                                        self.service
-                                            .send(EngineCommand::UpdateAppConfig(new_cfg));
+                                        self.last_app_cfg_rev =
+                                            self.service.apply_app_config(new_cfg);
                                         ui.toast("设置已保存");
                                     }
                                     Err(err) => {

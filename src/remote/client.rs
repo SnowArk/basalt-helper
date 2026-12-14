@@ -225,6 +225,19 @@ impl RemoteHelperClient {
         Ok(())
     }
 
+    pub fn save_engine_settings(&self, mirror: &str, include_prerelease: bool) -> Result<(), String> {
+        let _: Value = self.request_json(
+            "POST",
+            "/api/engines/settings",
+            Some(json!({
+                "mirror": mirror,
+                "include_prerelease": include_prerelease,
+            })),
+            REQ_TIMEOUT,
+        )?;
+        Ok(())
+    }
+
     pub fn cancel_engine_download(&self) -> Result<(), String> {
         let _: Value =
             self.request_json("POST", "/api/engines/cancel-download", None, REQ_TIMEOUT)?;

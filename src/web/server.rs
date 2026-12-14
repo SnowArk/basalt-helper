@@ -54,11 +54,13 @@ pub struct WebServerController {
 
 impl WebServerController {
     pub fn new(service: Arc<EngineService>, initial_cfg: AppConfig) -> Self {
+        let app_cfg = service.app_config_arc();
+        let downloader = Arc::new(service.engine_downloader());
         let mut ctrl = Self {
             service,
-            app_cfg: Arc::new(RwLock::new(initial_cfg.clone())),
+            app_cfg,
             auth: Arc::new(AuthStore::new()),
-            downloader: Arc::new(DownloadHandle::new()),
+            downloader,
             running: None,
             status: WebServerStatus::default(),
         };
@@ -436,7 +438,13 @@ fn handle_request(
     match (method, path.as_str()) {
         (Method::Get, "/api/snapshot") => {
             let snap = service.snapshot();
-            let dto = RemoteSnapshotDto::from_snapshot(&snap);
+            let dl_running = downloader.snapshot().running;
+            let dto = RemoteSnapshotDto::from_server_state(
+                &snap,
+                Some(&cfg),
+                service.engines_rev(),
+                dl_running,
+            );
             respond_json(req, 200, &serde_json::to_value(dto).unwrap_or_default());
         }
         (Method::Get, "/api/logs") => {
@@ -538,7 +546,31 @@ fn handle_request(
                 .and_then(Value::as_bool)
                 .unwrap_or(cfg.engine_include_prerelease);
             let cache = check_github_update(include_pre);
+            service.bump_engines_rev();
             respond_json(req, 200, &serde_json::to_value(cache).unwrap_or_default());
+        }
+        (Method::Post, "/api/engines/settings") => {
+            let body = match read_json_body(&mut req) {
+                Ok(v) => v,
+                Err(err) => {
+                    respond_json(req, 400, &json!({ "error": err }));
+                    return;
+                }
+            };
+            let mut next_cfg = cfg.clone();
+            if let Some(m) = body.get("mirror").and_then(Value::as_str) {
+                next_cfg.engine_mirror = m.trim().to_owned();
+            }
+            if let Some(pre) = body.get("include_prerelease").and_then(Value::as_bool) {
+                next_cfg.engine_include_prerelease = pre;
+            }
+            if let Err(err) = next_cfg.save() {
+                respond_json(req, 500, &json!({ "error": err }));
+                return;
+            }
+            service.apply_app_config(next_cfg);
+            service.bump_engines_rev();
+            respond_json(req, 200, &json!({ "ok": true }));
         }
         (Method::Post, "/api/engines/download") => {
             let body = read_json_body(&mut req).unwrap_or_else(|_| json!({}));
@@ -562,14 +594,18 @@ fn handle_request(
                 asset,
                 latest.version,
                 mirror,
-                None,
+                service.waker(),
             ) {
-                Ok(()) => respond_json(req, 200, &json!({ "ok": true })),
+                Ok(()) => {
+                    service.bump_engines_rev();
+                    respond_json(req, 200, &json!({ "ok": true }));
+                }
                 Err(err) => respond_json(req, 400, &json!({ "error": err })),
             }
         }
         (Method::Post, "/api/engines/cancel-download") => {
             downloader.cancel();
+            service.bump_engines_rev();
             respond_json(req, 200, &json!({ "ok": true }));
         }
         (Method::Post, "/api/engines/switch") => {
@@ -602,10 +638,8 @@ fn handle_request(
                 respond_json(req, 500, &json!({ "error": err }));
                 return;
             }
-            if let Ok(mut g) = app_cfg.write() {
-                *g = next_cfg.clone();
-            }
-            service.send(EngineCommand::UpdateAppConfig(next_cfg));
+            service.apply_app_config(next_cfg);
+            service.bump_engines_rev();
             respond_json(req, 200, &json!({ "ok": true }));
         }
         (Method::Post, "/api/engines/delete") => {
@@ -622,7 +656,10 @@ fn handle_request(
             };
             let dir = body.get("dir").and_then(Value::as_str).unwrap_or("");
             match remove_engine(&PathBuf::from(dir), &cfg.resolved_engine_repo_dir(), true) {
-                Ok(msg) => respond_json(req, 200, &json!({ "ok": true, "message": msg })),
+                Ok(msg) => {
+                    service.bump_engines_rev();
+                    respond_json(req, 200, &json!({ "ok": true, "message": msg }));
+                }
                 Err(err) => respond_json(req, 400, &json!({ "error": err })),
             }
         }
@@ -649,11 +686,8 @@ fn handle_request(
                 respond_json(req, 500, &json!({ "error": err }));
                 return;
             }
-            if let Ok(mut g) = app_cfg.write() {
-                *g = next_cfg.clone();
-            }
-            service.send(EngineCommand::UpdateAppConfig(next_cfg.clone()));
             let report = inspect_runtimes(&next_cfg);
+            service.apply_app_config(next_cfg);
             respond_json(req, 200, &serde_json::to_value(report).unwrap_or_default());
         }
         (Method::Get, "/api/models") => {

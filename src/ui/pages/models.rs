@@ -42,6 +42,8 @@ pub enum ModelsPageAction {
     None,
     SaveModelDirs(Vec<String>),
     UseModelInConfig { model_path: String, alias: String },
+    RemoteModelApplied,
+    ModelsRegistryChanged,
 }
 
 pub fn show(
@@ -67,6 +69,7 @@ pub fn show(
             Err(err) => state.feedback = Some((false, err)),
         }
     }
+    let mut action = ModelsPageAction::None;
     if let Some(rx) = &state.remote_op_rx
         && let Ok(res) = rx.try_recv()
     {
@@ -77,6 +80,7 @@ pub fn show(
                 if let Some(rc) = remote_client {
                     trigger_remote_models(state, rc, ui.waker());
                 }
+                action = ModelsPageAction::RemoteModelApplied;
             }
             Err(err) => state.feedback = Some((false, err)),
         }
@@ -116,6 +120,7 @@ pub fn show(
             Ok(rec) => {
                 state.feedback = Some((true, format!("已登记模型 {}", rec.name)));
                 state.refresh(cfg, snap);
+                action = ModelsPageAction::ModelsRegistryChanged;
             }
             Err(err) => {
                 state.feedback = Some((false, err));
@@ -123,7 +128,6 @@ pub fn show(
         }
     }
 
-    let mut action = ModelsPageAction::None;
     let theme = ui.theme();
     let pal = FluentPalette::from_theme(&theme);
     let engine_running = snap.phase.is_running();
@@ -420,6 +424,7 @@ pub fn show(
                         Ok(()) => {
                             state.feedback = Some((true, "已从登记列表移除（原文件未删除）".to_owned()));
                             state.refresh(cfg, snap);
+                            action = ModelsPageAction::ModelsRegistryChanged;
                         }
                         Err(err) => {
                             state.feedback = Some((false, err));

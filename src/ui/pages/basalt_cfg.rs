@@ -62,6 +62,7 @@ pub enum ConfigPageAction {
     None,
     OpenSettingsPage,
     SendCommand(EngineCommand),
+    RemoteSaved,
 }
 
 pub fn show(
@@ -72,6 +73,7 @@ pub fn show(
 ) -> ConfigPageAction {
     let is_remote_helper = remote_client.is_some();
 
+    let mut action = ConfigPageAction::None;
     // 处理远程读取与远程保存结果
     if let Some(rx) = &state.remote_rx
         && let Ok(res) = rx.try_recv()
@@ -90,6 +92,7 @@ pub fn show(
                 }
             }
             Err(err) => {
+                state.remote_loaded = true;
                 state.save_feedback = Some((false, err));
             }
         }
@@ -101,8 +104,10 @@ pub fn show(
         match res {
             Ok(()) => {
                 state.dirty = false;
+                state.disk_changed_while_dirty = false;
                 state.save_feedback = Some((true, "已保存写回远端原生 basalt_config.json".to_owned()));
                 ui.toast("远端配置已保存");
+                action = ConfigPageAction::RemoteSaved;
             }
             Err(err) => {
                 state.save_feedback = Some((false, err));
@@ -119,7 +124,6 @@ pub fn show(
         state.sync_from_snapshot(snap);
     }
 
-    let mut action = ConfigPageAction::None;
     let theme = ui.theme();
     let pal = FluentPalette::from_theme(&theme);
     let locked = snap.phase.is_running();
@@ -208,13 +212,23 @@ pub fn show(
                 .warning();
         }
 
-        if !is_remote_helper && state.disk_changed_while_dirty {
+        if state.disk_changed_while_dirty {
             ui.column().w_fill().gap(10).children(|ui| {
-                ui.alert("磁盘上的 basalt_config.json 已发生变化，但当前编辑器有未保存修改。")
+                let alert_msg = if is_remote_helper {
+                    "远端主机上的 basalt_config.json 已发生变化，但当前编辑器有未保存修改。"
+                } else {
+                    "磁盘上的 basalt_config.json 已发生变化，但当前编辑器有未保存修改。"
+                };
+                ui.alert(alert_msg)
                     .title("检测到外部修改了配置文件")
                     .warning();
-                if ui.button("放弃本地编辑并加载磁盘最新版").outline().clicked() {
-                    state.force_reload(snap);
+                if ui.button("放弃本地编辑并加载最新版").outline().clicked() {
+                    if let Some(rc) = remote_client {
+                        state.disk_changed_while_dirty = false;
+                        trigger_remote_fetch(state, rc, ui.waker());
+                    } else {
+                        state.force_reload(snap);
+                    }
                 }
             });
         }

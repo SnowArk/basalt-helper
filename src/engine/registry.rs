@@ -101,6 +101,7 @@ pub struct DownloadProgress {
     pub installed_exe: Option<PathBuf>,
 }
 
+#[derive(Clone)]
 pub struct DownloadHandle {
     state: Arc<Mutex<DownloadProgress>>,
     cancel: Arc<AtomicBool>,

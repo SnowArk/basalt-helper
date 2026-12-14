@@ -19,6 +19,7 @@ pub struct RuntimePageState {
     pub cuda_draft: String,
     pub ffmpeg_draft: String,
     pub dirty: bool,
+    pub external_changed_while_dirty: bool,
     pub feedback: Option<(bool, String)>,
     pub remote_loaded: bool,
     pub remote_loading: bool,
@@ -31,6 +32,9 @@ impl RuntimePageState {
         if !self.dirty {
             self.cuda_draft = cfg.cuda_dir.clone();
             self.ffmpeg_draft = cfg.ffmpeg_dir.clone();
+            self.external_changed_while_dirty = false;
+        } else if self.cuda_draft != cfg.cuda_dir || self.ffmpeg_draft != cfg.ffmpeg_dir {
+            self.external_changed_while_dirty = true;
         }
         self.initialized = true;
     }
@@ -40,6 +44,7 @@ impl RuntimePageState {
         self.ffmpeg_draft = rep.ffmpeg_dir.clone();
         self.report = rep;
         self.dirty = false;
+        self.external_changed_while_dirty = false;
         self.remote_loaded = true;
     }
 }
@@ -168,6 +173,7 @@ pub fn show(
                         state.feedback = Some((true, "正在同步运行环境设置到远端...".to_owned()));
                     } else {
                         state.dirty = false;
+                        state.external_changed_while_dirty = false;
                         state.feedback = Some((true, "运行环境设置已保存，将在启动 Basalt 时自动注入 PATH".to_owned()));
                         action = RuntimePageAction::SaveRuntimeSettings {
                             cuda_dir,
@@ -176,6 +182,23 @@ pub fn show(
                     }
                 }
             });
+
+            if state.external_changed_while_dirty {
+                ui.column().w_fill().gap(10).children(|ui| {
+                    ui.alert("运行环境目录配置已在另一端更新，当前页面存在未保存修改。")
+                        .title("检测到外部修改了运行环境设置")
+                        .warning();
+                    if ui.button("放弃当前修改并加载最新版").outline().clicked() {
+                        state.dirty = false;
+                        state.external_changed_while_dirty = false;
+                        if let Some(rc) = remote_client {
+                            trigger_remote_fetch(state, rc, ui.waker());
+                        } else {
+                            state.refresh_local(cfg);
+                        }
+                    }
+                });
+            }
 
             if let Some((ok, msg)) = &state.feedback {
                 if *ok {

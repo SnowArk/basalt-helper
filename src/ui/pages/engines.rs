@@ -81,6 +81,7 @@ pub enum EnginesPageAction {
         mirror: String,
         include_prerelease: bool,
     },
+    EnginesCatalogChanged,
 }
 
 pub fn show(
@@ -183,6 +184,7 @@ pub fn show(
         state.update_cache = cache;
         state.checking_update = false;
         state.update_rx = None;
+        return EnginesPageAction::EnginesCatalogChanged;
     }
 
     // 接收文件/目录选择结果
@@ -215,6 +217,7 @@ pub fn show(
                 if cfg.basalt_exe.trim().is_empty() {
                     return EnginesPageAction::SwitchActiveEngine(inst.exe_path);
                 }
+                return EnginesPageAction::EnginesCatalogChanged;
             }
             Err(err) => {
                 state.feedback = Some((false, format!("导入压缩包失败：{err}")));
@@ -236,6 +239,7 @@ pub fn show(
         {
             return EnginesPageAction::SwitchActiveEngine(exe);
         }
+        return EnginesPageAction::EnginesCatalogChanged;
     }
 
     let mut action = EnginesPageAction::None;
@@ -352,8 +356,21 @@ pub fn show(
                         cfg.engine_mirror.clone()
                     };
                     if ui.select(&mut mirror, &mirror_opts).w(180).changed() {
-                        if is_remote_helper {
-                            state.remote_mirror = mirror;
+                        if let Some(rc) = remote_client {
+                            state.remote_mirror = mirror.clone();
+                            let pre = state.remote_include_prerelease;
+                            let client = rc.clone();
+                            let waker = ui.waker();
+                            let (tx, rx) = mpsc::channel();
+                            std::thread::spawn(move || {
+                                let _ = tx.send(
+                                    client
+                                        .save_engine_settings(&mirror, pre)
+                                        .map(|()| "已同步远端下载镜像设置".to_owned()),
+                                );
+                                waker.wake();
+                            });
+                            state.remote_op_rx = Some(rx);
                         } else {
                             cfg.engine_mirror = mirror;
                             action = EnginesPageAction::UpdateRepoSettings {
@@ -370,8 +387,21 @@ pub fn show(
                         cfg.engine_include_prerelease
                     };
                     if ui.checkbox(&mut include_pre, "包含预发布版本").changed() {
-                        if is_remote_helper {
+                        if let Some(rc) = remote_client {
                             state.remote_include_prerelease = include_pre;
+                            let mirror_now = state.remote_mirror.clone();
+                            let client = rc.clone();
+                            let waker = ui.waker();
+                            let (tx, rx) = mpsc::channel();
+                            std::thread::spawn(move || {
+                                let _ = tx.send(
+                                    client
+                                        .save_engine_settings(&mirror_now, include_pre)
+                                        .map(|()| "已同步远端预发布开关".to_owned()),
+                                );
+                                waker.wake();
+                            });
+                            state.remote_op_rx = Some(rx);
                         } else {
                             cfg.engine_include_prerelease = include_pre;
                             action = EnginesPageAction::UpdateRepoSettings {
@@ -758,6 +788,7 @@ pub fn show(
                 Ok(msg) => {
                     state.feedback = Some((true, msg));
                     state.refresh_list(cfg);
+                    action = EnginesPageAction::EnginesCatalogChanged;
                 }
                 Err(err) => {
                     state.feedback = Some((false, err));

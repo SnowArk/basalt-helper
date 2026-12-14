@@ -5,11 +5,12 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::AppConfig;
 use crate::config::basalt_config::{BasaltConfigSnapshot, BasaltConfigSummary, BasaltModelEntry};
 use crate::engine::client::{EngineGpuInfo, EngineRamInfo, EngineStatusResponse, HealthResponse};
 use crate::engine::log_store::{LogEntry, LogLevel};
 use crate::engine::registry::{DownloadProgress, EngineInstall, UpdateCache};
-use crate::engine::{EnginePhase, RemoteConnState, ServiceSnapshot};
+use crate::engine::{EnginePhase, RemoteConnState, RemoteSyncRevs, ServiceSnapshot};
 use crate::model::library::ModelRecord;
 use crate::model::planner::{MemoryPlan, build_plan_for_config};
 use crate::telemetry::hardware::{GpuTelemetry, HardwareSnapshot, TelemetryHistory};
@@ -116,6 +117,14 @@ pub struct RemoteSnapshotDto {
     pub memory_plan: Option<MemoryPlan>,
     #[serde(default)]
     pub memory_plan_error: Option<String>,
+    #[serde(default)]
+    pub basalt_config_hash: u64,
+    #[serde(default)]
+    pub server_config_hash: u64,
+    #[serde(default)]
+    pub engines_rev: u64,
+    #[serde(default)]
+    pub engine_downloading: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -215,7 +224,12 @@ pub fn phase_from_wire(s: &str) -> EnginePhase {
 }
 
 impl RemoteSnapshotDto {
-    pub fn from_snapshot(snap: &ServiceSnapshot) -> Self {
+    pub fn from_server_state(
+        snap: &ServiceSnapshot,
+        cfg: Option<&AppConfig>,
+        engines_rev: u64,
+        engine_downloading: bool,
+    ) -> Self {
         let cfg_model = snap
             .basalt_config
             .summary
@@ -374,6 +388,10 @@ impl RemoteSnapshotDto {
             last_release_note: snap.last_release_note.clone(),
             memory_plan,
             memory_plan_error,
+            basalt_config_hash: config_snapshot_hash(&snap.basalt_config),
+            server_config_hash: cfg.map(app_config_sync_hash).unwrap_or(0),
+            engines_rev,
+            engine_downloading,
         }
     }
 
@@ -545,8 +563,55 @@ impl RemoteSnapshotDto {
             last_release_note: self.last_release_note,
             remote_plan,
             remote_conn: RemoteConnState::Connected,
+            sync_revs: RemoteSyncRevs {
+                basalt_config_hash: self.basalt_config_hash,
+                server_config_hash: self.server_config_hash,
+                engines_rev: self.engines_rev,
+                engine_downloading: self.engine_downloading,
+            },
         }
     }
+}
+
+fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *hash ^= u64::from(b);
+        *hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    *hash ^= 0xff;
+    *hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+}
+
+fn config_snapshot_hash(cfg: &BasaltConfigSnapshot) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    if let Some(p) = &cfg.path {
+        fnv1a_update(&mut h, p.to_string_lossy().as_bytes());
+    }
+    fnv1a_update(&mut h, cfg.raw_text.as_bytes());
+    if let Some(err) = &cfg.error {
+        fnv1a_update(&mut h, err.as_bytes());
+    }
+    h
+}
+
+fn app_config_sync_hash(cfg: &AppConfig) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    for s in [
+        cfg.basalt_exe.as_str(),
+        cfg.work_dir.as_str(),
+        cfg.config_path.as_str(),
+        cfg.engine_repo_dir.as_str(),
+        cfg.engine_mirror.as_str(),
+        cfg.cuda_dir.as_str(),
+        cfg.ffmpeg_dir.as_str(),
+    ] {
+        fnv1a_update(&mut h, s.as_bytes());
+    }
+    fnv1a_update(&mut h, &[u8::from(cfg.engine_include_prerelease)]);
+    for d in &cfg.model_dirs {
+        fnv1a_update(&mut h, d.as_bytes());
+    }
+    h
 }
 
 impl From<&LogEntry> for RemoteLogLineDto {
@@ -661,5 +726,34 @@ impl From<RemoteModelRecordDto> for ModelRecord {
             error: d.error,
             source: d.source,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_sync_revs_detect_config_changes() {
+        let mut snap = ServiceSnapshot::default();
+        let mut cfg = AppConfig::default();
+
+        let dto1 = RemoteSnapshotDto::from_server_state(&snap, Some(&cfg), 1, false);
+        cfg.cuda_dir = "E:\\cuda13".to_owned();
+        let dto2 = RemoteSnapshotDto::from_server_state(&snap, Some(&cfg), 2, true);
+        assert_ne!(dto1.server_config_hash, dto2.server_config_hash);
+        assert_eq!(dto2.engines_rev, 2);
+        assert!(dto2.engine_downloading);
+
+        snap.basalt_config.raw_text = "{\"version\":2}".to_owned();
+        let dto3 = RemoteSnapshotDto::from_server_state(&snap, Some(&cfg), 2, false);
+        assert_ne!(dto2.basalt_config_hash, dto3.basalt_config_hash);
+        let cfg_hash = dto3.basalt_config_hash;
+
+        let restored = dto3.into_service_snapshot();
+        assert_eq!(restored.sync_revs.server_config_hash, dto2.server_config_hash);
+        assert_eq!(restored.sync_revs.basalt_config_hash, cfg_hash);
+        assert_eq!(restored.sync_revs.engines_rev, 2);
+        assert!(!restored.sync_revs.engine_downloading);
     }
 }

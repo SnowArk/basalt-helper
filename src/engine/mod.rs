@@ -7,4 +7,6 @@ pub mod runtime;
 pub mod state;
 
 pub use log_store::{LogEntry, LogLevel, LogStore};
-pub use state::{EngineCommand, EnginePhase, EngineService, RemoteConnState, ServiceSnapshot};
+pub use state::{
+    EngineCommand, EnginePhase, EngineService, RemoteConnState, RemoteSyncRevs, ServiceSnapshot,
+};
