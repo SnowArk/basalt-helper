@@ -357,8 +357,18 @@ pub fn show(
                 });
             });
 
+            let content_w = ui.available_width();
+            let pair_cols: u32 = if content_w >= 640.0 { 2 } else { 1 };
+            let chart_cols: u32 = if content_w >= 720.0 {
+                3
+            } else if content_w >= 440.0 {
+                2
+            } else {
+                1
+            };
+
             // 第二排：引擎与模型 + 显存与内存
-            ui.grid(300).items_stretch().gap(16).children(|ui| {
+            ui.grid_cols(pair_cols).items_stretch().gap(16).children(|ui| {
                 fluent_card(ui, &pal).w_fill().p(20).gap(12).children(|ui| {
                     ui.row().w_fill().flex_wrap().items_center().gap(8).children(|ui| {
                         card_header(ui, &pal, IconName::Server, &tr("section-engine-model"));
@@ -576,7 +586,8 @@ pub fn show(
                         ("- / -".to_owned(), "- / 运行 0 排队 0".to_owned())
                     };
 
-                    ui.grid(140).items_stretch().gap(12).children(|ui| {
+                    let tile_cols: u32 = if ui.available_width() >= 280.0 { 2 } else { 1 };
+                    ui.grid_cols(tile_cols).items_stretch().gap(12).children(|ui| {
                         inset_stat_tile(ui, &pal, "解码 / 预填充", &dec_pre_val);
                         inset_stat_tile(ui, &pal, "草稿命中 / 队列", &draft_queue_val);
                     });
@@ -584,7 +595,7 @@ pub fn show(
             });
 
             // 第三排：引擎侧指标 + 占用预估（小模块）
-            ui.grid(300).items_stretch().gap(16).children(|ui| {
+            ui.grid_cols(pair_cols).items_stretch().gap(16).children(|ui| {
                 fluent_card(ui, &pal).w_fill().p(20).gap(12).children(|ui| {
                     ui.row().w_fill().items_center().gap(8).children(|ui| {
                         card_header(ui, &pal, IconName::Zap, &tr("section-engine-metrics"));
@@ -740,7 +751,7 @@ pub fn show(
             });
 
             // 第五排：负载心跳图（六项折线图，最后展示）
-            ui.grid(200).gap(14).children(|ui| {
+            ui.grid_cols(chart_cols).gap(14).children(|ui| {
                 metric_chart_card(
                     ui,
                     &pal,
