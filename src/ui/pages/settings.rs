@@ -7,7 +7,9 @@ use crate::engine::ServiceSnapshot;
 use crate::i18n::{LANGUAGES, tr};
 use crate::platform::{autostart, shell};
 use crate::remote::RemoteHelperClient;
-use crate::ui::theme::{FluentPalette, card_header, fluent_card, fluent_switch, status_pill};
+use crate::ui::theme::{
+    FluentPalette, card_header, fluent_card, fluent_switch, fluent_switch_desc, status_pill,
+};
 use crate::web::auth::{generate_access_code, hash_password, password_is_set};
 use crate::web::server::WebServerStatus;
 
@@ -166,10 +168,11 @@ pub fn show(
                     ui.alert(err).title("远程管理服务启动失败").danger();
                 }
 
-                if fluent_switch(
+                if fluent_switch_desc(
                     ui,
                     &mut draft.web_enabled,
-                    "启动远程管理服务（供手机/电脑浏览器或另一台电脑上的 Basalt 助手远程控制本机）",
+                    "启动远程管理服务",
+                    "开启后允许手机/电脑浏览器或另一台电脑上的 Basalt 助手远程控制本机",
                 )
                 .changed()
                 {
@@ -177,10 +180,11 @@ pub fn show(
                 }
 
                 if draft.web_enabled {
-                    if fluent_switch(
+                    if fluent_switch_desc(
                         ui,
                         &mut draft.web_bind_lan,
-                        "允许局域网 / Tailscale 远程接入（监听 0.0.0.0；关闭则仅本机 127.0.0.1 可访问）",
+                        "允许局域网 / Tailscale 远程接入",
+                        "监听 0.0.0.0；关闭则仅本机 127.0.0.1 可访问",
                     )
                     .changed()
                     {
@@ -576,10 +580,11 @@ pub fn show(
                 card_header(ui, &pal, IconName::Settings, &tr("settings-behavior-title"));
 
                 let reg_enabled = autostart::is_enabled();
-                if fluent_switch(
+                if fluent_switch_desc(
                     ui,
                     &mut draft.autostart,
-                    "开机自启管理工具（最小化至系统托盘，不自动加载模型）",
+                    "开机自启管理工具",
+                    "开机自动启动并最小化至系统托盘，不会自动加载模型",
                 )
                 .changed()
                 {
@@ -592,30 +597,33 @@ pub fn show(
                 }
 
                 if draft.connection_mode == ConnectionMode::Local
-                    && fluent_switch(
+                    && fluent_switch_desc(
                         ui,
                         &mut draft.auto_start_basalt,
-                        "打开管理工具时自动拉起 Basalt（默认关闭）",
+                        "打开管理工具时自动拉起 Basalt",
+                        "默认关闭；仅在本地模式下生效",
                     )
                     .changed()
                 {
                     *dirty = true;
                 }
 
-                if fluent_switch(
+                if fluent_switch_desc(
                     ui,
                     &mut draft.minimize_to_tray_on_close,
-                    "关闭主窗口时退回系统托盘并释放界面渲染缓冲（推荐）",
+                    "关闭主窗口时最小化至系统托盘",
+                    "退回系统托盘并释放界面渲染缓冲（推荐）",
                 )
                 .changed()
                 {
                     *dirty = true;
                 }
 
-                if fluent_switch(
+                if fluent_switch_desc(
                     ui,
                     &mut draft.notifications_enabled,
-                    "加载完成、卸载完成或启动失败时弹出 Windows 系统通知",
+                    "弹出 Windows 系统通知",
+                    "在模型加载完成、卸载完成或启动失败时推送系统通知",
                 )
                 .changed()
                 {

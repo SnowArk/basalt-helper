@@ -151,10 +151,10 @@ pub fn show(
                 ui.alert(note).title("资源已释放").success();
             }
 
-            // 第一排：引擎与模型 + 显存与内存（双列等高）
-            ui.row().w_fill().items_stretch().gap(16).children(|ui| {
+            // 第一排：引擎与模型 + 显存与内存（响应式双列/单列等高）
+            ui.grid(300).items_stretch().gap(16).children(|ui| {
                 fluent_card(ui, &pal).w_fill().p(20).gap(12).children(|ui| {
-                    ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    ui.row().w_fill().flex_wrap().items_center().gap(8).children(|ui| {
                         card_header(ui, &pal, IconName::Server, &tr("section-engine-model"));
                         ui.spacer();
                         ui.container(
@@ -170,7 +170,8 @@ pub fn show(
                             ui.text(&active_model)
                                 .mono()
                                 .text_sm()
-                                .text_color(pal.primary);
+                                .text_color(pal.primary)
+                                .truncate();
                         });
                     });
 
@@ -369,7 +370,7 @@ pub fn show(
                         ("- / -".to_owned(), "- / 运行 0 排队 0".to_owned())
                     };
 
-                    ui.row().w_fill().items_stretch().gap(12).children(|ui| {
+                    ui.grid(140).items_stretch().gap(12).children(|ui| {
                         inset_stat_tile(ui, &pal, "解码 / 预填充", &dec_pre_val);
                         inset_stat_tile(ui, &pal, "草稿命中 / 队列", &draft_queue_val);
                     });
@@ -522,8 +523,8 @@ pub fn show(
                 });
             });
 
-            // 第三排：实时硬件监测（六项折线图，两行三列等高）
-            ui.row().w_fill().items_stretch().gap(16).children(|ui| {
+            // 第三排：实时硬件监测（六项折线图，宽窗三列/窄窗两列自适应）
+            ui.grid(200).gap(14).children(|ui| {
                 metric_chart_card(
                     ui,
                     &pal,
@@ -588,9 +589,7 @@ pub fn show(
                     " MB/s",
                     pal.warning,
                 );
-            });
 
-            ui.row().w_fill().items_stretch().gap(16).children(|ui| {
                 let net_sum = hw.net_down_mbps + hw.net_up_mbps;
                 metric_chart_card(
                     ui,
@@ -675,8 +674,8 @@ pub fn show(
                 );
             });
 
-            // 第四排：引擎侧指标 + MoE 专家分布图（双列等高）
-            ui.row().w_fill().items_stretch().gap(16).children(|ui| {
+            // 第四排：引擎侧指标 + MoE 专家分布图（响应式双列/单列等高）
+            ui.grid(300).items_stretch().gap(16).children(|ui| {
                 fluent_card(ui, &pal).w_fill().p(20).gap(12).children(|ui| {
                     ui.row().w_fill().items_center().gap(8).children(|ui| {
                         card_header(ui, &pal, IconName::Zap, &tr("section-engine-metrics"));
@@ -843,10 +842,10 @@ fn progress_row(
     bar_color: Option<Color>,
 ) {
     ui.column().w_fill().gap(5).children(|ui| {
-        ui.row().w_fill().items_center().children(|ui| {
-            ui.text(label).text_sm().font_semibold();
+        ui.row().w_fill().flex_wrap().items_center().gap(6).children(|ui| {
+            ui.text(label).text_sm().font_semibold().truncate();
             ui.spacer();
-            ui.text(readout).mono().text_sm();
+            ui.text(readout).mono().text_sm().truncate();
         });
         if let Some(color) = bar_color {
             let custom = ui.theme().with_accent(color);

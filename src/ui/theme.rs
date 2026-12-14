@@ -182,7 +182,7 @@ pub fn status_pill(
 pub fn card_header(ui: &mut Ui<'_>, pal: &FluentPalette, icon: IconName, title: &str) {
     ui.row().items_center().gap(8).children(|ui| {
         ui.icon(icon).size(18).text_color(pal.primary);
-        ui.heading(title);
+        ui.heading(title).truncate();
     });
 }
 
@@ -207,7 +207,7 @@ pub fn hairline_kv_row(
         ui.text(label)
             .text_sm()
             .muted()
-            .w(Sizing::Fixed(108.0));
+            .w(Sizing::Fixed(96.0));
         ui.spacer();
         let t = ui.text(value).text_sm().truncate();
         if mono {
@@ -224,6 +224,16 @@ pub fn fluent_switch(ui: &mut Ui<'_>, on: &mut bool, label: impl Into<String>) -
     let t = switch_accent_theme(ui.theme());
     let text = label.into();
     ui.with_theme(t, |ui| ui.switch(on, text).response())
+}
+
+/// 带副标题说明的开关条目，避免单行开关文本过长在窄卡片下溢出。
+pub fn fluent_switch_desc(ui: &mut Ui<'_>, on: &mut bool, title: &str, desc: &str) -> Response {
+    let mut resp = None;
+    ui.column().w_fill().gap(3).children(|ui| {
+        resp = Some(fluent_switch(ui, on, title));
+        ui.text(desc).text_sm().muted().w_fill();
+    });
+    resp.expect("switch response")
 }
 
 /// 统一卡片容器（`#242424` 深色 / `#FFFFFF` 浅色），与 `#141414` / `#F3F4F6` 输入控件底色形成清晰层次。
