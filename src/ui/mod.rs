@@ -20,6 +20,7 @@ use pages::chat::ChatPageState;
 use pages::engines::{EnginesPageAction, EnginesPageState};
 use pages::models::{ModelsPageAction, ModelsPageState};
 use pages::overview::{OverviewAction, OverviewState};
+use pages::runtime::{RuntimePageAction, RuntimePageState};
 use pages::settings::{SettingsAction, SettingsPageState, to_cpui_appearance};
 use theme::{FluentPalette, basalt_dark_theme, basalt_light_theme};
 use tray::{TrayIconState, app_window_icon, build_tray_menu, sync_tray, tray_icon_for};
@@ -30,6 +31,7 @@ pub enum Page {
     Overview,
     Engines,
     Models,
+    Runtime,
     BasaltConfig,
     Chat,
     Settings,
@@ -54,6 +56,7 @@ pub struct BasaltApp {
     overview_state: OverviewState,
     engines_state: EnginesPageState,
     models_state: ModelsPageState,
+    runtime_state: RuntimePageState,
     config_page_state: BasaltConfigPageState,
     chat_state: ChatPageState,
     console_log_state: ConsoleLogState,
@@ -102,6 +105,7 @@ impl BasaltApp {
             overview_state: OverviewState::default(),
             engines_state: EnginesPageState::default(),
             models_state: ModelsPageState::default(),
+            runtime_state: RuntimePageState::default(),
             config_page_state: BasaltConfigPageState::default(),
             chat_state: ChatPageState::default(),
             console_log_state: ConsoleLogState::default(),
@@ -294,7 +298,7 @@ impl App for BasaltApp {
         if !show_host_pages
             && matches!(
                 self.current_page,
-                Page::Engines | Page::Models | Page::BasaltConfig
+                Page::Engines | Page::Models | Page::Runtime | Page::BasaltConfig
             )
         {
             self.current_page = Page::Overview;
@@ -434,6 +438,8 @@ impl App for BasaltApp {
                         .icon(IconName::Server);
                     ui.sidebar_item(&mut self.current_page, Page::Models, tr("nav-models"))
                         .icon(IconName::Layers);
+                    ui.sidebar_item(&mut self.current_page, Page::Runtime, tr("nav-runtime"))
+                        .icon(IconName::Cpu);
                     ui.sidebar_item(&mut self.current_page, Page::BasaltConfig, tr("nav-config"))
                         .icon(IconName::FileJson);
                 }
@@ -808,6 +814,36 @@ impl App for BasaltApp {
                             }
                         }
                     }
+                    Page::Runtime => {
+                        match pages::runtime::show(
+                            ui,
+                            &mut self.runtime_state,
+                            &mut self.app_config,
+                            remote_client.as_ref(),
+                        ) {
+                            RuntimePageAction::None => {}
+                            RuntimePageAction::SaveRuntimeSettings {
+                                cuda_dir,
+                                ffmpeg_dir,
+                                auto_inject,
+                            } => {
+                                self.app_config.cuda_dir = cuda_dir;
+                                self.app_config.ffmpeg_dir = ffmpeg_dir;
+                                self.app_config.auto_inject_runtime_path = auto_inject;
+                                self.settings_draft = self.app_config.clone();
+                                if let Err(err) = self.app_config.save() {
+                                    self.runtime_state.feedback = Some((false, err));
+                                } else {
+                                    self.web_server.apply_config(&self.app_config);
+                                    self.service.send(EngineCommand::UpdateAppConfig(
+                                        self.app_config.clone(),
+                                    ));
+                                    self.runtime_state.refresh_local(&self.app_config);
+                                    ui.toast("运行环境设置已保存");
+                                }
+                            }
+                        }
+                    }
                     Page::BasaltConfig => {
                         match pages::basalt_cfg::show(
                             ui,
@@ -872,6 +908,7 @@ impl App for BasaltApp {
                                         self.config_page_state.remote_loaded = false;
                                         self.engines_state.remote_loaded = false;
                                         self.models_state.remote_loaded = false;
+                                        self.runtime_state.remote_loaded = false;
                                         self.last_tray_key = None;
                                         self.settings_feedback = Some((
                                             true,

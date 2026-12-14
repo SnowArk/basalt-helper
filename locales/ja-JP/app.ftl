@@ -4,6 +4,7 @@ nav-label = ナビゲーション
 nav-overview = 概要
 nav-engines = エンジン管理
 nav-models = モデル管理
+nav-runtime = ランタイム
 nav-config = Basalt 設定
 nav-chat = チャットテスト
 nav-monitor = モニター

@@ -17,6 +17,7 @@ use crate::engine::registry::{
     DownloadHandle, check_github_update, load_cached_update, pick_windows_asset, remove_engine,
     scan_engines,
 };
+use crate::engine::runtime::inspect_runtimes;
 use crate::engine::{EngineCommand, EngineService, LogLevel};
 use crate::model::library::scan_models;
 use crate::web::assets::{APP_HTML, LOGIN_HTML};
@@ -624,6 +625,39 @@ fn handle_request(
                 Ok(msg) => respond_json(req, 200, &json!({ "ok": true, "message": msg })),
                 Err(err) => respond_json(req, 400, &json!({ "error": err })),
             }
+        }
+        (Method::Get, "/api/runtimes") => {
+            let report = inspect_runtimes(&cfg);
+            respond_json(req, 200, &serde_json::to_value(report).unwrap_or_default());
+        }
+        (Method::Post, "/api/runtimes") => {
+            let body = match read_json_body(&mut req) {
+                Ok(v) => v,
+                Err(err) => {
+                    respond_json(req, 400, &json!({ "error": err }));
+                    return;
+                }
+            };
+            let mut next_cfg = cfg.clone();
+            if let Some(cuda) = body.get("cuda_dir").and_then(Value::as_str) {
+                next_cfg.cuda_dir = cuda.trim().to_owned();
+            }
+            if let Some(ff) = body.get("ffmpeg_dir").and_then(Value::as_str) {
+                next_cfg.ffmpeg_dir = ff.trim().to_owned();
+            }
+            if let Some(inject) = body.get("auto_inject").and_then(Value::as_bool) {
+                next_cfg.auto_inject_runtime_path = inject;
+            }
+            if let Err(err) = next_cfg.save() {
+                respond_json(req, 500, &json!({ "error": err }));
+                return;
+            }
+            if let Ok(mut g) = app_cfg.write() {
+                *g = next_cfg.clone();
+            }
+            service.send(EngineCommand::UpdateAppConfig(next_cfg.clone()));
+            let report = inspect_runtimes(&next_cfg);
+            respond_json(req, 200, &serde_json::to_value(report).unwrap_or_default());
         }
         (Method::Get, "/api/models") => {
             let snap = service.snapshot();

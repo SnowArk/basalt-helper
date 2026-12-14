@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::engine::LogEntry;
 use crate::engine::registry::UpdateCache;
+use crate::engine::runtime::RuntimeReport;
 use crate::web::protocol::{
     RemoteBasaltConfigDto, RemoteEnginesDto, RemoteLogLineDto, RemoteModelsDto, RemoteSnapshotDto,
 };
@@ -265,6 +266,28 @@ impl RemoteHelperClient {
             REQ_TIMEOUT,
         )?;
         Ok(())
+    }
+
+    pub fn fetch_runtimes(&self) -> Result<RuntimeReport, String> {
+        self.request_json("GET", "/api/runtimes", None, REQ_TIMEOUT)
+    }
+
+    pub fn save_runtimes(
+        &self,
+        cuda_dir: &str,
+        ffmpeg_dir: &str,
+        auto_inject: bool,
+    ) -> Result<RuntimeReport, String> {
+        self.request_json(
+            "POST",
+            "/api/runtimes",
+            Some(json!({
+                "cuda_dir": cuda_dir,
+                "ffmpeg_dir": ffmpeg_dir,
+                "auto_inject": auto_inject,
+            })),
+            REQ_TIMEOUT,
+        )
     }
 }
 

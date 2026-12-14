@@ -60,6 +60,7 @@ pub fn spawn_basalt(
     config_path: &Path,
     work_dir: &Path,
     python_path: &str,
+    extra_bin_dirs: &[PathBuf],
     logs: Arc<LogStore>,
 ) -> Result<SpawnedBasalt, String> {
     if !exe_path.is_file() {
@@ -75,7 +76,7 @@ pub fn spawn_basalt(
     if let Some(py) = &effective_python {
         cmd.arg("--python").arg(py);
     }
-    let child_path = build_engine_path_env(exe_path, work_dir);
+    let child_path = build_engine_path_env(exe_path, work_dir, extra_bin_dirs);
     if !child_path.is_empty() {
         cmd.env("PATH", &child_path);
     }
@@ -190,7 +191,11 @@ pub fn is_remote_api_base(url: &str) -> bool {
     )
 }
 
-pub fn build_engine_path_env(exe_path: &Path, work_dir: &Path) -> String {
+pub fn build_engine_path_env(
+    exe_path: &Path,
+    work_dir: &Path,
+    extra_bin_dirs: &[PathBuf],
+) -> String {
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut push_if_dir = |p: &Path| {
         if p.is_dir() && !dirs.iter().any(|d| d == p) {
@@ -198,6 +203,9 @@ pub fn build_engine_path_env(exe_path: &Path, work_dir: &Path) -> String {
         }
     };
 
+    for dir in extra_bin_dirs {
+        push_if_dir(dir);
+    }
     if let Some(exe_dir) = exe_path.parent() {
         push_if_dir(exe_dir);
         let root = if exe_dir
@@ -281,7 +289,7 @@ mod tests {
         fs::write(&py, b"").unwrap();
         fs::write(&cfg, b"{}").unwrap();
 
-        let path_env = build_engine_path_env(&exe, &root);
+        let path_env = build_engine_path_env(&exe, &root, &[]);
         let first = std::env::split_paths(&path_env).next().unwrap();
         assert_eq!(first, bin);
 

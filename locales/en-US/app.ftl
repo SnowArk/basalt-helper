@@ -4,6 +4,7 @@ nav-label = Navigation
 nav-overview = Overview
 nav-engines = Engines
 nav-models = Models
+nav-runtime = Runtime
 nav-config = Basalt Config
 nav-chat = Chat Test
 nav-monitor = Monitor

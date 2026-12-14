@@ -319,6 +319,7 @@ fn probe_exe_version(exe: &Path) -> ExeProbeResult {
     let path_env = crate::engine::process::build_engine_path_env(
         exe,
         exe.parent().unwrap_or(exe),
+        &[],
     );
     if !path_env.is_empty() {
         cmd.env("PATH", &path_env);
