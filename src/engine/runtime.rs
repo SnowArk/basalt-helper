@@ -1,15 +1,22 @@
-//! CUDA 13 与 FFmpeg 共享运行库（DLL）目录探测、校验与 PATH 注入辅助模块。
+//! CUDA 13、FFmpeg 共享运行库（DLL）以及 uv 工具的探测、校验与路径注入辅助模块。
 
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::AppConfig;
 
+#[cfg(windows)]
+use crate::platform::process_tree::CREATE_NO_WINDOW;
+
 pub const CUDA_DOWNLOAD_URL: &str = "https://developer.nvidia.com/cuda-downloads";
 pub const FFMPEG_DOWNLOAD_URL: &str = "https://github.com/BtbN/FFmpeg-Builds/releases";
+pub const UV_DOWNLOAD_URL: &str = "https://docs.astral.sh/uv/getting-started/installation/";
+pub const UV_INSTALL_CMD_PS: &str =
+    r#"powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex""#;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RuntimeProbe {
@@ -23,11 +30,25 @@ pub struct RuntimeProbe {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct UvProbe {
+    pub configured_path: String,
+    pub resolved_exe: String,
+    pub source: String,
+    pub version_hint: String,
+    pub missing_items: Vec<String>,
+    pub ready: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RuntimeReport {
     pub cuda_dir: String,
     pub ffmpeg_dir: String,
+    #[serde(default)]
+    pub uv_path: String,
     pub cuda: RuntimeProbe,
     pub ffmpeg: RuntimeProbe,
+    #[serde(default)]
+    pub uv: UvProbe,
 }
 
 #[derive(Clone, Copy)]
@@ -40,12 +61,29 @@ pub fn inspect_runtimes(cfg: &AppConfig) -> RuntimeReport {
     let anchors = collect_anchor_dirs(cfg);
     let cuda = inspect_one(RuntimeKind::Cuda, cfg.cuda_dir.trim(), &anchors);
     let ffmpeg = inspect_one(RuntimeKind::Ffmpeg, cfg.ffmpeg_dir.trim(), &anchors);
+    let uv = inspect_uv(cfg.uv_path.trim(), &anchors);
     RuntimeReport {
         cuda_dir: cfg.cuda_dir.clone(),
         ffmpeg_dir: cfg.ffmpeg_dir.clone(),
+        uv_path: cfg.uv_path.clone(),
         cuda,
         ffmpeg,
+        uv,
     }
+}
+
+pub fn collect_uv_bin_dir(report: &RuntimeReport) -> Option<PathBuf> {
+    if !report.uv.ready {
+        return None;
+    }
+    let exe = report.uv.resolved_exe.trim();
+    if exe.is_empty() {
+        return None;
+    }
+    Path::new(exe)
+        .parent()
+        .filter(|p| p.is_dir())
+        .map(Path::to_path_buf)
 }
 
 pub fn collect_bin_dirs(report: &RuntimeReport) -> Vec<PathBuf> {
@@ -423,6 +461,167 @@ fn default_missing(kind: RuntimeKind) -> Vec<String> {
     }
 }
 
+fn uv_exe_name() -> &'static str {
+    if cfg!(windows) { "uv.exe" } else { "uv" }
+}
+
+fn resolve_uv_from_input(path: &Path) -> Option<PathBuf> {
+    let exe_name = uv_exe_name();
+    if path.is_file() {
+        return Some(path.to_path_buf());
+    }
+    if path.is_dir() {
+        for candidate in [path.join(exe_name), path.join("bin").join(exe_name)] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn inspect_uv(configured: &str, anchors: &[PathBuf]) -> UvProbe {
+    let exe_name = uv_exe_name();
+    if !configured.is_empty() {
+        let p = PathBuf::from(configured);
+        if let Some(exe) = resolve_uv_from_input(&p) {
+            return probe_uv_executable(&exe, configured, "手动指定");
+        }
+        return UvProbe {
+            configured_path: configured.to_owned(),
+            resolved_exe: String::new(),
+            source: "手动指定（路径无效或未找到可执行文件）".to_owned(),
+            version_hint: String::new(),
+            missing_items: vec![exe_name.to_owned()],
+            ready: false,
+        };
+    }
+
+    let candidates = discover_uv_candidates(anchors);
+    for (exe, source) in candidates {
+        let probe = probe_uv_executable(&exe, "", &source);
+        if probe.ready {
+            return probe;
+        }
+    }
+
+    UvProbe {
+        configured_path: String::new(),
+        resolved_exe: String::new(),
+        source: "未检测到".to_owned(),
+        version_hint: String::new(),
+        missing_items: vec![exe_name.to_owned()],
+        ready: false,
+    }
+}
+
+fn discover_uv_candidates(anchors: &[PathBuf]) -> Vec<(PathBuf, String)> {
+    let exe_name = uv_exe_name();
+    let mut list: Vec<(PathBuf, String)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut push = |exe: PathBuf, src: &str| {
+        if !exe.is_file() {
+            return;
+        }
+        let key = exe.to_string_lossy().to_ascii_lowercase();
+        if seen.insert(key) {
+            list.push((exe, src.to_owned()));
+        }
+    };
+
+    for anchor in anchors {
+        for candidate in [
+            anchor.join(exe_name),
+            anchor.join("bin").join(exe_name),
+            anchor.join("uv").join(exe_name),
+            anchor.join("runtime").join("uv").join(exe_name),
+            anchor.join("runtime").join(exe_name),
+        ] {
+            push(candidate, "自动探测（项目目录）");
+        }
+    }
+
+    if let Some(path_os) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_os) {
+            push(dir.join(exe_name), "系统 PATH");
+        }
+    }
+
+    // 兼容用户刚安装 uv 尚未重启管理工具导致进程 PATH 未刷新的场景。
+    if let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        push(profile.join(".local").join("bin").join(exe_name), "用户默认目录（.local\\bin）");
+        push(profile.join(".cargo").join("bin").join(exe_name), "Cargo 目录（.cargo\\bin）");
+        push(profile.join("scoop").join("shims").join(exe_name), "Scoop 目录");
+    }
+    if let Some(local_app) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        push(local_app.join("uv").join("bin").join(exe_name), "本地应用目录（uv\\bin）");
+        push(
+            local_app.join("Microsoft").join("WinGet").join("Links").join(exe_name),
+            "WinGet 链接目录",
+        );
+        let winget_pkgs = local_app.join("Microsoft").join("WinGet").join("Packages");
+        if let Ok(entries) = fs::read_dir(winget_pkgs) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if name.starts_with("astral-sh.uv") {
+                    push(entry.path().join(exe_name), "WinGet 安装包目录");
+                }
+            }
+        }
+    }
+    if let Some(app_data) = std::env::var_os("APPDATA").map(PathBuf::from) {
+        push(app_data.join("Python").join("Scripts").join(exe_name), "Python 用户脚本目录");
+    }
+    if let Some(program_data) = std::env::var_os("ProgramData").map(PathBuf::from) {
+        push(program_data.join("chocolatey").join("bin").join(exe_name), "Chocolatey 目录");
+    }
+
+    list
+}
+
+fn probe_uv_executable(exe: &Path, configured: &str, source: &str) -> UvProbe {
+    let mut cmd = Command::new(exe);
+    cmd.arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    match cmd.output() {
+        Ok(out) if out.status.success() => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let version_hint = stdout
+                .lines()
+                .chain(stderr.lines())
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("uv")
+                .to_owned();
+            UvProbe {
+                configured_path: configured.to_owned(),
+                resolved_exe: exe.display().to_string(),
+                source: source.to_owned(),
+                version_hint,
+                missing_items: Vec::new(),
+                ready: true,
+            }
+        }
+        _ => UvProbe {
+            configured_path: configured.to_owned(),
+            resolved_exe: exe.display().to_string(),
+            source: format!("{source}（无法执行 --version）"),
+            version_hint: String::new(),
+            missing_items: vec![uv_exe_name().to_owned()],
+            ready: false,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -482,6 +681,27 @@ mod tests {
         assert!(!report.cuda.missing_items.is_empty());
         assert!(!report.ffmpeg.ready);
         assert!(!report.ffmpeg.missing_items.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reports_missing_uv_when_configured_path_is_invalid() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("basalt_uv_miss_{nanos}"));
+        fs::create_dir_all(&root).unwrap();
+
+        let cfg = AppConfig {
+            uv_path: root.display().to_string(),
+            ..AppConfig::default()
+        };
+        let report = inspect_runtimes(&cfg);
+        assert!(!report.uv.ready);
+        assert!(!report.uv.missing_items.is_empty());
+        assert!(collect_uv_bin_dir(&report).is_none());
 
         let _ = fs::remove_dir_all(&root);
     }

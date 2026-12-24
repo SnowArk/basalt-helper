@@ -1,8 +1,9 @@
+use std::collections::VecDeque;
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -329,6 +330,192 @@ pub fn resolve_python_exe(
     candidates.into_iter().find(|p| p.is_file())
 }
 
+/// 查找包含 pyproject.toml 的 Basalt 根目录，用于判断是否需要执行 uv sync。
+pub fn find_uv_project_dir(
+    exe_path: &Path,
+    config_path: &Path,
+    work_dir: &Path,
+) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let mut push = |p: PathBuf| {
+        if !candidates.iter().any(|existing| existing == &p) {
+            candidates.push(p);
+        }
+    };
+
+    if let Some(exe_dir) = exe_path.parent() {
+        if exe_dir
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("bin"))
+            && let Some(root) = exe_dir.parent()
+        {
+            push(root.to_path_buf());
+        }
+        push(exe_dir.to_path_buf());
+    }
+    push(work_dir.to_path_buf());
+    if let Some(cfg_dir) = config_path.parent() {
+        push(cfg_dir.to_path_buf());
+    }
+
+    candidates
+        .into_iter()
+        .find(|dir| dir.join("pyproject.toml").is_file())
+}
+
+fn spawn_uv_log_reader<R: Read + Send + 'static>(
+    reader: R,
+    logs: Arc<LogStore>,
+    tail: Arc<Mutex<VecDeque<String>>>,
+    is_stderr: bool,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut buf_reader = BufReader::new(reader);
+        let mut raw_buf = Vec::new();
+        loop {
+            raw_buf.clear();
+            match buf_reader.read_until(b'\n', &mut raw_buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let raw = String::from_utf8_lossy(&raw_buf);
+                    let cleaned = raw
+                        .trim_end_matches('\n')
+                        .split('\r')
+                        .map(str::trim)
+                        .rfind(|s| !s.is_empty());
+                    if let Some(text) = cleaned {
+                        let low = text.to_ascii_lowercase();
+                        let level = if is_stderr
+                            && (low.starts_with("error:")
+                                || low.contains("failed to ")
+                                || low.contains("no such file"))
+                        {
+                            LogLevel::Error
+                        } else if is_stderr && low.starts_with("warning:") {
+                            LogLevel::Warn
+                        } else {
+                            LogLevel::Info
+                        };
+                        logs.push(level, format!("[uv] {text}"));
+                        if let Ok(mut guard) = tail.lock() {
+                            if guard.len() >= 8 {
+                                guard.pop_front();
+                            }
+                            guard.push_back(text.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// 在指定 Basalt 项目目录执行 uv sync，确保本地虚拟环境与依赖已就绪。
+pub fn run_uv_sync(
+    uv_exe: &Path,
+    project_dir: &Path,
+    extra_bin_dirs: &[PathBuf],
+    logs: Arc<LogStore>,
+) -> Result<(), String> {
+    if !uv_exe.is_file() {
+        return Err(format!("找不到 uv 可执行文件：{}", uv_exe.display()));
+    }
+    if !project_dir.join("pyproject.toml").is_file() {
+        return Err(format!(
+            "目录 {} 中未找到 pyproject.toml",
+            project_dir.display()
+        ));
+    }
+
+    let mut path_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(uv_dir) = uv_exe.parent()
+        && uv_dir.is_dir()
+    {
+        path_dirs.push(uv_dir.to_path_buf());
+    }
+    for dir in extra_bin_dirs {
+        if dir.is_dir() && !path_dirs.iter().any(|existing| existing == dir) {
+            path_dirs.push(dir.clone());
+        }
+    }
+    if let Some(existing) = std::env::var_os("PATH") {
+        path_dirs.extend(std::env::split_paths(&existing));
+    }
+    let child_path = std::env::join_paths(path_dirs)
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    logs.push(
+        LogLevel::Info,
+        format!(
+            "执行依赖同步：\"{}\" sync（目录：{}）",
+            uv_exe.display(),
+            project_dir.display()
+        ),
+    );
+
+    let mut cmd = Command::new(uv_exe);
+    cmd.arg("sync")
+        .current_dir(project_dir)
+        .env("NO_COLOR", "1")
+        .env("UV_NO_PROGRESS", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if !child_path.is_empty() {
+        cmd.env("PATH", &child_path);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动 uv sync 失败（{}）：{e}", uv_exe.display()))?;
+
+    let tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+    let stdout_handle = child
+        .stdout
+        .take()
+        .map(|out| spawn_uv_log_reader(out, logs.clone(), tail.clone(), false));
+    let stderr_handle = child
+        .stderr
+        .take()
+        .map(|err| spawn_uv_log_reader(err, logs.clone(), tail.clone(), true));
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("等待 uv sync 结束失败：{e}"))?;
+
+    if let Some(h) = stdout_handle {
+        let _ = h.join();
+    }
+    if let Some(h) = stderr_handle {
+        let _ = h.join();
+    }
+
+    if status.success() {
+        logs.push(LogLevel::Success, "uv sync 执行完成，Python 环境已就绪");
+        Ok(())
+    } else {
+        let tail_text = tail
+            .lock()
+            .map(|g| g.iter().cloned().collect::<Vec<_>>().join(" | "))
+            .unwrap_or_default();
+        let code_desc = status
+            .code()
+            .map(|c| format!("退出码 {c}"))
+            .unwrap_or_else(|| "被信号终止".to_owned());
+        if tail_text.is_empty() {
+            Err(format!("uv sync 执行失败（{code_desc}），请查看控制台日志"))
+        } else {
+            Err(format!("uv sync 执行失败（{code_desc}）：{tail_text}"))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,6 +588,28 @@ mod tests {
         tail_gen.fetch_add(1, Ordering::SeqCst);
         let (_, entries) = store.snapshot();
         assert!(entries.iter().any(|e| e.text.contains("[server] loading model weights")));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn finds_uv_project_dir_above_bin() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("basalt_uv_proj_{nanos}"));
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("basalt.exe");
+        let cfg = root.join("basalt_config.json");
+        fs::write(&exe, b"").unwrap();
+        fs::write(&cfg, b"{}").unwrap();
+
+        assert_eq!(find_uv_project_dir(&exe, &cfg, &bin), None);
+
+        fs::write(root.join("pyproject.toml"), b"[project]\nname = \"basalt\"\n").unwrap();
+        assert_eq!(find_uv_project_dir(&exe, &cfg, &bin), Some(root.clone()));
+
         let _ = fs::remove_dir_all(&root);
     }
 }

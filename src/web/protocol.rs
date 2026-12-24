@@ -605,6 +605,7 @@ fn app_config_sync_hash(cfg: &AppConfig) -> u64 {
         cfg.engine_mirror.as_str(),
         cfg.cuda_dir.as_str(),
         cfg.ffmpeg_dir.as_str(),
+        cfg.uv_path.as_str(),
     ] {
         fnv1a_update(&mut h, s.as_bytes());
     }

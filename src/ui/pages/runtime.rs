@@ -5,7 +5,8 @@ use cpui::{FileDialog, IconName, Sizing, Style, Ui};
 
 use crate::config::AppConfig;
 use crate::engine::runtime::{
-    CUDA_DOWNLOAD_URL, FFMPEG_DOWNLOAD_URL, RuntimeProbe, RuntimeReport, inspect_runtimes,
+    CUDA_DOWNLOAD_URL, FFMPEG_DOWNLOAD_URL, RuntimeProbe, RuntimeReport, UV_DOWNLOAD_URL,
+    UV_INSTALL_CMD_PS, UvProbe, inspect_runtimes,
 };
 use crate::i18n::tr;
 use crate::platform::shell;
@@ -18,6 +19,7 @@ pub struct RuntimePageState {
     pub report: RuntimeReport,
     pub cuda_draft: String,
     pub ffmpeg_draft: String,
+    pub uv_draft: String,
     pub dirty: bool,
     pub external_changed_while_dirty: bool,
     pub feedback: Option<(bool, String)>,
@@ -32,8 +34,12 @@ impl RuntimePageState {
         if !self.dirty {
             self.cuda_draft = cfg.cuda_dir.clone();
             self.ffmpeg_draft = cfg.ffmpeg_dir.clone();
+            self.uv_draft = cfg.uv_path.clone();
             self.external_changed_while_dirty = false;
-        } else if self.cuda_draft != cfg.cuda_dir || self.ffmpeg_draft != cfg.ffmpeg_dir {
+        } else if self.cuda_draft != cfg.cuda_dir
+            || self.ffmpeg_draft != cfg.ffmpeg_dir
+            || self.uv_draft != cfg.uv_path
+        {
             self.external_changed_while_dirty = true;
         }
         self.initialized = true;
@@ -42,6 +48,7 @@ impl RuntimePageState {
     fn apply_remote(&mut self, rep: RuntimeReport) {
         self.cuda_draft = rep.cuda_dir.clone();
         self.ffmpeg_draft = rep.ffmpeg_dir.clone();
+        self.uv_draft = rep.uv_path.clone();
         self.report = rep;
         self.dirty = false;
         self.external_changed_while_dirty = false;
@@ -54,6 +61,7 @@ pub enum RuntimePageAction {
     SaveRuntimeSettings {
         cuda_dir: String,
         ffmpeg_dir: String,
+        uv_path: String,
     },
 }
 
@@ -104,11 +112,18 @@ pub fn show(
         state.ffmpeg_draft = p.to_string_lossy().into_owned();
         state.dirty = true;
     }
+    if !is_remote_helper
+        && let Some(paths) = ui.file_dialog_result("pick-uv-exe")
+        && let Some(p) = paths.first()
+    {
+        state.uv_draft = p.to_string_lossy().into_owned();
+        state.dirty = true;
+    }
 
     let mut action = RuntimePageAction::None;
     let theme = ui.theme();
     let pal = FluentPalette::from_theme(&theme);
-    let all_ready = state.report.cuda.ready && state.report.ffmpeg.ready;
+    let all_ready = state.report.cuda.ready && state.report.ffmpeg.ready && state.report.uv.ready;
 
     ui.scroll().both_axes().fill().children(|ui| {
         ui.column().w_fill().p(24).gap(20).children(|ui| {
@@ -168,16 +183,18 @@ pub fn show(
                 {
                     let cuda_dir = state.cuda_draft.trim().to_owned();
                     let ffmpeg_dir = state.ffmpeg_draft.trim().to_owned();
+                    let uv_path = state.uv_draft.trim().to_owned();
                     if let Some(rc) = remote_client {
-                        trigger_remote_save(state, rc, cuda_dir, ffmpeg_dir, ui.waker());
+                        trigger_remote_save(state, rc, cuda_dir, ffmpeg_dir, uv_path, ui.waker());
                         state.feedback = Some((true, "正在同步运行环境设置到远端...".to_owned()));
                     } else {
                         state.dirty = false;
                         state.external_changed_while_dirty = false;
-                        state.feedback = Some((true, "运行环境设置已保存，将在启动 Basalt 时自动注入 PATH".to_owned()));
+                        state.feedback = Some((true, "运行环境设置已保存，将在启动 Basalt 时自动应用".to_owned()));
                         action = RuntimePageAction::SaveRuntimeSettings {
                             cuda_dir,
                             ffmpeg_dir,
+                            uv_path,
                         };
                     }
                 }
@@ -243,10 +260,204 @@ pub fn show(
                 "前往下载 FFmpeg (Shared)",
                 FFMPEG_DOWNLOAD_URL,
             );
+            // 模块 3：uv 工具管理模块
+            render_uv_card(
+                ui,
+                &pal,
+                is_remote_helper,
+                &mut state.uv_draft,
+                &state.report.uv,
+                &mut state.dirty,
+            );
         });
     });
 
     action
+}
+
+fn render_uv_card(
+    ui: &mut Ui<'_>,
+    pal: &FluentPalette,
+    is_remote_helper: bool,
+    draft_path: &mut String,
+    probe: &UvProbe,
+    dirty: &mut bool,
+) {
+    fluent_card(ui, pal).w_fill().p(20).gap(14).children(|ui| {
+        ui.row().w_fill().flex_wrap().items_center().gap(10).children(|ui| {
+            card_header(ui, pal, IconName::Terminal, "uv 工具（Python 环境管理）");
+            if probe.ready {
+                status_pill(
+                    ui,
+                    Some(pal.success),
+                    if probe.version_hint.is_empty() {
+                        "已安装"
+                    } else {
+                        &probe.version_hint
+                    },
+                    pal.success_container,
+                    pal.on_success_container,
+                    pal.success,
+                );
+            } else {
+                status_pill(
+                    ui,
+                    Some(pal.warning),
+                    "未检测到",
+                    pal.warning_container,
+                    pal.on_warning_container,
+                    pal.warning,
+                );
+            }
+            ui.spacer();
+            if !probe.ready
+                && ui
+                    .button("前往安装 uv")
+                    .small()
+                    .primary()
+                    .icon(IconName::ExternalLink)
+                    .clicked()
+            {
+                let _ = shell::open_url(UV_DOWNLOAD_URL);
+            }
+        });
+
+        if !probe.ready {
+            ui.alert("新版 Basalt 使用 uv 管理 Python 环境，启动引擎前会自动在引擎目录执行 uv sync。请先安装 uv，或手动指定 uv.exe 路径。")
+                .title("缺少 uv 工具")
+                .warning();
+            ui.container(
+                Style::row()
+                    .w_fill()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(8)
+                    .px(12)
+                    .py(8)
+                    .bg(pal.well)
+                    .border(1.0, pal.border)
+                    .rounded(8),
+            )
+            .children(|ui| {
+                ui.text("PowerShell 安装命令").text_sm().muted();
+                ui.text(UV_INSTALL_CMD_PS)
+                    .mono()
+                    .text_sm()
+                    .text_color(pal.primary)
+                    .truncate();
+                ui.spacer();
+                if ui
+                    .button(tr("btn-copy"))
+                    .small()
+                    .ghost()
+                    .icon(IconName::Copy)
+                    .clicked()
+                {
+                    ui.copy_text(UV_INSTALL_CMD_PS);
+                    ui.toast("已复制 uv 安装命令");
+                }
+            });
+        }
+
+        ui.field("指定路径（可选）")
+            .description("留空则自动探测项目目录、系统 PATH 及常见安装位置；也可填写 uv.exe 或其所在目录。")
+            .children(|ui| {
+                ui.row().w_fill().flex_wrap().items_center().gap(8).children(|ui| {
+                    if ui
+                        .text_input(draft_path)
+                        .mono()
+                        .placeholder("未填写则自动探测 uv.exe")
+                        .w_fill()
+                        .changed()
+                    {
+                        *dirty = true;
+                    }
+                    if !is_remote_helper
+                        && ui
+                            .button("浏览…")
+                            .small()
+                            .outline()
+                            .icon(IconName::FolderOpen)
+                            .clicked()
+                    {
+                        ui.show_file_dialog(
+                            "pick-uv-exe",
+                            FileDialog::open_file().filter("可执行文件", &["exe"]),
+                        );
+                    }
+                    if !draft_path.trim().is_empty()
+                        && ui.button("恢复自动探测").small().ghost().clicked()
+                    {
+                        draft_path.clear();
+                        *dirty = true;
+                    }
+                    if !is_remote_helper && !probe.resolved_exe.is_empty() {
+                        let p = Path::new(&probe.resolved_exe);
+                        if p.exists()
+                            && ui
+                                .button("打开目录")
+                                .small()
+                                .ghost()
+                                .icon(IconName::ExternalLink)
+                                .clicked()
+                        {
+                            let _ = shell::open_folder(p);
+                        }
+                    }
+                });
+            });
+
+        ui.container(
+            Style::column()
+                .w_fill()
+                .p(12)
+                .gap(8)
+                .bg(pal.card_low)
+                .border(1.0, pal.border)
+                .rounded(8),
+        )
+        .children(|ui| {
+            ui.row().w_fill().flex_wrap().items_center().gap(8).children(|ui| {
+                ui.text("识别来源").text_sm().muted().w(Sizing::Fixed(80.0));
+                ui.text(&probe.source).text_sm().truncate();
+            });
+            ui.row().w_fill().flex_wrap().items_center().gap(8).children(|ui| {
+                ui.text("生效路径").text_sm().muted().w(Sizing::Fixed(80.0));
+                if probe.resolved_exe.is_empty() {
+                    ui.text("-").mono().text_sm().muted();
+                } else {
+                    ui.text(&probe.resolved_exe)
+                        .mono()
+                        .text_sm()
+                        .text_color(pal.primary)
+                        .truncate();
+                }
+            });
+            ui.row().w_fill().flex_wrap().items_center().gap(8).children(|ui| {
+                ui.text("版本信息").text_sm().muted().w(Sizing::Fixed(80.0));
+                if probe.version_hint.is_empty() {
+                    ui.text("-").mono().text_sm().muted();
+                } else {
+                    ui.text(&probe.version_hint).mono().text_sm();
+                }
+            });
+            if !probe.missing_items.is_empty() {
+                ui.row().w_fill().flex_wrap().items_center().gap(6).children(|ui| {
+                    ui.text("缺失文件").text_sm().muted().w(Sizing::Fixed(80.0));
+                    for m in &probe.missing_items {
+                        status_pill(
+                            ui,
+                            None,
+                            m,
+                            pal.error_container,
+                            pal.on_error_container,
+                            pal.error,
+                        );
+                    }
+                });
+            }
+        });
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -438,12 +649,13 @@ fn trigger_remote_save(
     rc: &RemoteHelperClient,
     cuda_dir: String,
     ffmpeg_dir: String,
+    uv_path: String,
     waker: cpui::Waker,
 ) {
     let client = rc.clone();
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(client.save_runtimes(&cuda_dir, &ffmpeg_dir));
+        let _ = tx.send(client.save_runtimes(&cuda_dir, &ffmpeg_dir, &uv_path));
         waker.wake();
     });
     state.remote_loading = true;

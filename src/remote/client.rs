@@ -308,6 +308,7 @@ impl RemoteHelperClient {
         &self,
         cuda_dir: &str,
         ffmpeg_dir: &str,
+        uv_path: &str,
     ) -> Result<RuntimeReport, String> {
         self.request_json(
             "POST",
@@ -315,6 +316,7 @@ impl RemoteHelperClient {
             Some(json!({
                 "cuda_dir": cuda_dir,
                 "ffmpeg_dir": ffmpeg_dir,
+                "uv_path": uv_path,
             })),
             REQ_TIMEOUT,
         )

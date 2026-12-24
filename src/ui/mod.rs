@@ -1104,9 +1104,11 @@ impl App for BasaltApp {
                             RuntimePageAction::SaveRuntimeSettings {
                                 cuda_dir,
                                 ffmpeg_dir,
+                                uv_path,
                             } => {
                                 self.app_config.cuda_dir = cuda_dir;
                                 self.app_config.ffmpeg_dir = ffmpeg_dir;
+                                self.app_config.uv_path = uv_path;
                                 self.settings_draft = self.app_config.clone();
                                 if let Err(err) = self.app_config.save() {
                                     self.runtime_state.feedback = Some((false, err));

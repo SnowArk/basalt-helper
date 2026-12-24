@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -11,8 +12,8 @@ use crate::config::{AppConfig, BasaltConfigSnapshot, ConnectionMode};
 use crate::engine::client::{BasaltClient, EngineStatusResponse, HealthResponse};
 use crate::engine::log_store::{LogEntry, LogLevel, LogStore};
 use crate::engine::process::{
-    PersistedRuntimeState, engine_log_file_path, is_remote_api_base, locate_external_pid,
-    spawn_basalt, start_engine_log_tail, stop_basalt_pid,
+    PersistedRuntimeState, engine_log_file_path, find_uv_project_dir, is_remote_api_base,
+    locate_external_pid, run_uv_sync, spawn_basalt, start_engine_log_tail, stop_basalt_pid,
 };
 use crate::engine::registry::DownloadHandle;
 use crate::model::planner::MemoryPlan;
@@ -901,7 +902,67 @@ fn handle_start(
             format!("已注入 FFmpeg 运行库路径：{}", runtime_report.ffmpeg.resolved_bin_dir),
         );
     }
-    let extra_bins = crate::engine::runtime::collect_bin_dirs(&runtime_report);
+    let mut extra_bins = crate::engine::runtime::collect_bin_dirs(&runtime_report);
+    if let Some(uv_dir) = crate::engine::runtime::collect_uv_bin_dir(&runtime_report)
+        && !extra_bins.iter().any(|existing| existing == &uv_dir)
+    {
+        extra_bins.push(uv_dir);
+    }
+
+    if let Some(project_dir) = find_uv_project_dir(&exe, &cfg_path, &work_dir) {
+        if !runtime_report.uv.ready {
+            let msg = format!(
+                "未检测到 uv 工具，无法在 {} 执行 uv sync。新版 Basalt 需要 uv 管理 Python 环境，请先安装 uv（{}）或在「运行环境」页手动指定路径。",
+                project_dir.display(),
+                crate::engine::runtime::UV_DOWNLOAD_URL
+            );
+            logs.push(LogLevel::Error, &msg);
+            if let Ok(mut g) = snapshot.write() {
+                g.phase = EnginePhase::Stopped;
+                g.busy_message = None;
+                g.last_error = Some(msg.clone());
+            }
+            push_notify(notify_tx, waker_slot, "start-failed", "Basalt 启动失败", msg);
+            return;
+        }
+
+        if let Ok(mut g) = snapshot.write() {
+            g.phase = EnginePhase::Starting;
+            g.busy_message = Some("正在执行 uv sync 同步 Python 环境...".to_owned());
+        }
+        wake_ui(waker_slot);
+
+        let uv_exe = Path::new(&runtime_report.uv.resolved_exe);
+        if let Err(err) = run_uv_sync(uv_exe, &project_dir, &extra_bins, logs.clone()) {
+            logs.push(LogLevel::Error, &err);
+            if let Ok(mut g) = snapshot.write() {
+                g.phase = EnginePhase::Stopped;
+                g.busy_message = None;
+                g.last_error = Some(err.clone());
+            }
+            push_notify(notify_tx, waker_slot, "start-failed", "uv sync 失败", err);
+            return;
+        }
+
+        if let Ok(mut g) = snapshot.write() {
+            g.busy_message = Some("正在拉起 Basalt 进程...".to_owned());
+        }
+        wake_ui(waker_slot);
+    } else if !runtime_report.uv.ready {
+        logs.push(
+            LogLevel::Warn,
+            "未检测到 uv 工具；当前目录未发现 pyproject.toml，跳过 uv sync。若升级到新版 Basalt，请提前安装 uv",
+        );
+    } else {
+        logs.push(
+            LogLevel::Info,
+            format!(
+                "已检测到 uv（{}），当前目录未发现 pyproject.toml，跳过 uv sync",
+                runtime_report.uv.version_hint
+            ),
+        );
+    }
+
     let has_inline_key = basalt_cfg
         .summary
         .as_ref()
